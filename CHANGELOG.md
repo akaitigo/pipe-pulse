@@ -8,6 +8,8 @@ All notable changes to Pipe Pulse will be documented here. The format follows
 
 ### Added
 
+- Explicit `demo` and `personal` runtime profiles, owner-only token-file input,
+  and validated refresh, staleness, database, and retention contracts.
 - Initial read-only GitHub Actions reliability dashboard with live GitHub and
   deterministic fixture modes.
 - Success rate, duration and queue percentiles, flaky rerun recovery, MTTR,

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -24,32 +25,33 @@ func main() {
 	}
 }
 
-func run() error {
-	configuration := config.Load(os.Getenv)
-	now := time.Now
+type githubCollector interface {
+	dashboard.Collector
+	RunURLOrigin() string
+}
 
-	var collector dashboard.Collector
-	source := "fixture"
-	runURLOrigin := "https://github.com"
-	if configuration.GitHubToken == "" {
-		collector = fixture.NewCollector(now)
-	} else {
-		client, err := githubclient.NewClient(githubclient.Options{
-			BaseURL:    configuration.GitHubAPIURL,
-			WebURL:     configuration.GitHubWebURL,
-			APIVersion: configuration.GitHubAPIVersion,
-			Token:      configuration.GitHubToken,
-			Now:        now,
-		})
-		if err != nil {
-			return err
-		}
-		collector = client
-		source = "github"
-		runURLOrigin = client.RunURLOrigin()
+type githubClientFactory func(githubclient.Options) (githubCollector, error)
+
+type collectorSelection struct {
+	collector    dashboard.Collector
+	source       string
+	runURLOrigin string
+}
+
+func run() error {
+	configuration, err := config.Load(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+	now := time.Now
+	selection, err := selectCollector(configuration, now, func(options githubclient.Options) (githubCollector, error) {
+		return githubclient.NewClient(options)
+	})
+	if err != nil {
+		return err
 	}
 
-	service := dashboard.NewService(collector, configuration.Repositories, source, runURLOrigin, now)
+	service := dashboard.NewService(selection.collector, configuration.Repositories, selection.source, selection.runURLOrigin, now)
 	server := &http.Server{
 		Addr:              configuration.Address,
 		Handler:           httpapi.NewHandler(service, webui.Handler()),
@@ -71,9 +73,44 @@ func run() error {
 		}
 	}()
 
-	log.Printf("Pipe Pulse listening on %s (source=%s, repositories=%d)", configuration.Address, source, len(configuration.Repositories))
+	log.Printf("Pipe Pulse starting (profile=%s, source=%s, repositories=%d)", configuration.Profile, selection.source, len(configuration.Repositories))
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// selectCollector makes profile selection explicit and testable without a
+// network. The transitional personal runtime still collects synchronously; a
+// later coordinator issue will move collection out of HTTP request handling.
+func selectCollector(configuration config.Config, now func() time.Time, newGitHubClient githubClientFactory) (collectorSelection, error) {
+	switch configuration.Profile {
+	case config.ProfileDemo:
+		return collectorSelection{
+			collector:    fixture.NewCollector(now),
+			source:       "fixture",
+			runURLOrigin: "https://github.com",
+		}, nil
+	case config.ProfilePersonal:
+		if newGitHubClient == nil {
+			return collectorSelection{}, errors.New("personal profile requires a GitHub client factory")
+		}
+		client, err := newGitHubClient(githubclient.Options{
+			BaseURL:    configuration.GitHubAPIURL,
+			WebURL:     configuration.GitHubWebURL,
+			APIVersion: configuration.GitHubAPIVersion,
+			Token:      configuration.GitHubToken,
+			Now:        now,
+		})
+		if err != nil {
+			return collectorSelection{}, fmt.Errorf("initialize personal GitHub collector: %w", err)
+		}
+		return collectorSelection{
+			collector:    client,
+			source:       "github",
+			runURLOrigin: client.RunURLOrigin(),
+		}, nil
+	default:
+		return collectorSelection{}, fmt.Errorf("unsupported runtime profile %q", configuration.Profile)
+	}
 }

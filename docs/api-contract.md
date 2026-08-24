@@ -75,9 +75,20 @@ Returns the current reliability snapshot:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `PIPE_PULSE_PROFILE` | Closed runtime profile: `demo` or `personal` | `demo` |
 | `PIPE_PULSE_ADDR` | HTTP listen address | `127.0.0.1:8080` |
-| `PIPE_PULSE_REPOSITORIES` | Comma-separated `owner/repo` names | demo repositories |
-| `GITHUB_TOKEN` | Optional fine-grained read-only token | fixture mode |
+| `PIPE_PULSE_CONTAINER` | Compose-owned internal-bind marker | `false` |
+| `PIPE_PULSE_REPOSITORIES` | Personal-only comma-separated `owner/repo` names | required in personal mode |
+| `GITHUB_TOKEN` | Personal-only environment token source | exactly one token source required |
+| `GITHUB_TOKEN_FILE` | Personal-only owner-readable token file | exactly one token source required |
 | `PIPE_PULSE_GITHUB_API_URL` | GitHub API base URL for tests/GHE | `https://api.github.com` |
 | `PIPE_PULSE_GITHUB_API_VERSION` | REST version accepted by GitHub/GHES | `2026-03-10` |
 | `PIPE_PULSE_GITHUB_WEB_URL` | HTTPS origin allowed for outbound run links | inferred from API URL |
+| `PIPE_PULSE_DB_PATH` | Personal-only persistent SQLite file contract | required in personal mode |
+| `PIPE_PULSE_REFRESH_INTERVAL` | Planned background refresh interval | `5m` |
+| `PIPE_PULSE_REFRESH_JITTER` | Planned scheduling jitter | `30s` |
+| `PIPE_PULSE_STALE_AFTER` | Planned last-known-good limit | `15m` |
+| `PIPE_PULSE_RETENTION_DAYS` | Planned normalized-history retention | `180` |
+
+Profile semantics and the transitional status of persistence and background
+refresh are specified in [Operating profiles](operating-profiles.md).

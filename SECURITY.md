@@ -31,9 +31,9 @@ for the investigation.
 
 - Give Pipe Pulse only `Metadata: Read` and `Actions: Read` access to the
   repositories being inspected.
-- Use fixture mode for public demonstrations.
-- Keep token mode on loopback or behind authenticated TLS; the MVP has no
-  built-in user authentication.
+- Use the fixture-only demo profile for public demonstrations.
+- Keep the personal profile on loopback. Network-visible or shared deployment
+  is unsupported without a separate authenticated-ingress threat model.
 - Treat dashboard output as potentially sensitive engineering metadata.
 - Never put a real token in `.env.example`, an issue, test fixture, screenshot,
   or workflow log.

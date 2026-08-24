@@ -5,13 +5,29 @@ IMAGE ?= pipe-pulse:local
 
 .DEFAULT_GOAL := help
 
-.PHONY: help run build fmt fmt-check vet test check clean docker-build
+.PHONY: help run run-demo build fmt fmt-check vet test check clean docker-build
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-run: ## Run the server (fixture mode when GITHUB_TOKEN is empty)
+run: ## Run the server with the explicitly selected profile
 	$(GO) run ./cmd/pipe-pulse
+
+run-demo: ## Run a credential-free offline demo with personal settings removed
+	env -u GITHUB_TOKEN \
+		-u GITHUB_TOKEN_FILE \
+		-u PIPE_PULSE_REPOSITORIES \
+		-u PIPE_PULSE_GITHUB_API_URL \
+		-u PIPE_PULSE_GITHUB_API_VERSION \
+		-u PIPE_PULSE_GITHUB_WEB_URL \
+		-u PIPE_PULSE_DB_PATH \
+		-u PIPE_PULSE_REFRESH_INTERVAL \
+		-u PIPE_PULSE_REFRESH_JITTER \
+		-u PIPE_PULSE_STALE_AFTER \
+		-u PIPE_PULSE_RETENTION_DAYS \
+		-u PIPE_PULSE_CONTAINER \
+		-u PIPE_PULSE_ADDR \
+		PIPE_PULSE_PROFILE=demo $(GO) run ./cmd/pipe-pulse
 
 build: ## Build the server binary
 	@mkdir -p $(dir $(BINARY))

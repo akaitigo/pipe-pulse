@@ -49,24 +49,25 @@ Bundled fixtures ───┘                                      |
 ```
 
 The Go binary serves both the dashboard API and its embedded browser UI on port
-`8080`. Without a token it uses deterministic fixtures, so the project remains
-demonstrable offline. With a token it requests only GitHub Actions metadata for
-the configured repositories. GitHub mode observes the previous 90 days, capped
-at 300 listed runs per repository, and reuses a snapshot briefly so browser
-refreshes do not multiply API traffic. One repository failing does not erase
-successful results from the others; the response reports partial failures as
-warnings.
+`8080`. Its default `demo` profile always uses deterministic fixtures, so the
+project remains demonstrable offline. The explicitly selected `personal`
+profile requests only GitHub Actions metadata for the configured repositories;
+the mere presence of a token never changes profiles. GitHub collection observes
+the previous 90 days, capped at 300 listed runs per repository, and reuses a
+snapshot briefly so browser refreshes do not multiply API traffic. One
+repository failing does not erase successful results from the others; the
+response reports partial failures as warnings.
 
 More detail is available in [Architecture](docs/architecture.md) and the
 [Dashboard API contract](docs/api-contract.md).
 
-## Quick start: fixture mode
+## Quick start: safe demo
 
 Prerequisites are the Go version declared in `go.mod`, or Docker with Compose
 v2.
 
 ```bash
-make run
+make run-demo
 ```
 
 Open <http://localhost:8080>. You can also verify the service directly:
@@ -76,52 +77,73 @@ curl http://localhost:8080/healthz
 curl http://localhost:8080/api/v1/dashboard
 ```
 
-No GitHub credentials or network connection are required in fixture mode.
+No GitHub credentials or network connection are required in demo mode.
 Fixture runs are deliberately synthetic, so their status markers are not
 outbound links to fabricated GitHub run IDs.
 
-## Quick start: GitHub token mode
+Docker Compose is deliberately demo-only on this development computer:
+
+```bash
+docker compose up --build
+```
+
+It publishes only to host loopback and does not pass GitHub credentials into
+the container.
+
+## Personal profile preview
 
 Create a fine-grained personal access token that can read Actions metadata for
 only the repositories you intend to inspect. `Metadata: Read` and
 `Actions: Read` are sufficient; write permissions are neither needed nor used.
 
 ```bash
+export PIPE_PULSE_PROFILE='personal'
 export GITHUB_TOKEN='github_pat_...'
 export PIPE_PULSE_REPOSITORIES='owner/repository,owner/another-repository'
+mkdir -p "$PWD/data"
+export PIPE_PULSE_DB_PATH="$PWD/data/pipe-pulse.db"
 make run
 ```
 
-For Docker Compose, keep the same values in a local `.env` file:
-
-```bash
-cp .env.example .env
-# Edit .env, then:
-docker compose up --build
-```
-
-Compose binds the dashboard to `127.0.0.1:8080` by default. Override the host
-port with `PIPE_PULSE_PORT`, for example `PIPE_PULSE_PORT=9090`. Never commit
-`.env` or a token.
+Prefer `GITHUB_TOKEN_FILE` over `GITHUB_TOKEN` for unattended use; set exactly
+one. The file must be a non-empty regular file readable only by its owner. The
+personal profile currently preserves the MVP's synchronous, in-memory
+collection behavior. It is not yet the completed hands-off deployment: SQLite
+persistence and background refresh are tracked by Issues
+[#7](https://github.com/akaitigo/pipe-pulse/issues/7) and
+[#9](https://github.com/akaitigo/pipe-pulse/issues/9). See
+[Operating profiles](docs/operating-profiles.md) before using it.
 
 ## Configuration
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `PIPE_PULSE_PROFILE` | Closed runtime profile: `demo` or `personal` | `demo` |
 | `PIPE_PULSE_ADDR` | HTTP listen address inside the process | `127.0.0.1:8080` |
-| `PIPE_PULSE_REPOSITORIES` | Comma-separated `owner/repo` values | bundled demo repositories |
-| `GITHUB_TOKEN` | Optional fine-grained, read-only GitHub token | fixture mode |
+| `PIPE_PULSE_CONTAINER` | Compose-owned container bind marker; do not set for native use | `false` |
+| `PIPE_PULSE_REPOSITORIES` | Personal-only comma-separated `owner/repo` values | required in personal mode |
+| `GITHUB_TOKEN` | Personal-only fine-grained, read-only GitHub token | exactly one token source required |
+| `GITHUB_TOKEN_FILE` | Personal-only owner-readable token file | exactly one token source required |
 | `PIPE_PULSE_GITHUB_API_URL` | API base URL for tests or GitHub Enterprise | `https://api.github.com` |
 | `PIPE_PULSE_GITHUB_API_VERSION` | REST API version supported by the target GitHub deployment | `2026-03-10` |
 | `PIPE_PULSE_GITHUB_WEB_URL` | HTTPS web origin allowed for workflow-run links | inferred from the API URL |
+| `PIPE_PULSE_DB_PATH` | Personal-only persistent SQLite file contract | required in personal mode |
+| `PIPE_PULSE_REFRESH_INTERVAL` | Planned background refresh interval | `5m` |
+| `PIPE_PULSE_REFRESH_JITTER` | Planned maximum scheduling jitter | `30s` |
+| `PIPE_PULSE_STALE_AFTER` | Planned last-known-good staleness limit | `15m` |
+| `PIPE_PULSE_RETENTION_DAYS` | Planned normalized-history retention | `180` |
 | `PIPE_PULSE_PORT` | Compose-only host port | `8080` |
 
-The custom API URL and version are operator-controlled. They must match a
+Personal-only settings are rejected in demo mode, so a token can never
+implicitly turn the safe default into networked collection. The custom API URL
+and version are operator-controlled. They must match a
 trusted GitHub deployment or test endpoint; older GitHub Enterprise Server
 versions may require `2022-11-28`. Token-bearing API traffic requires HTTPS,
 except for an explicit loopback test endpoint. GitHub Enterprise deployments
 whose API and web UI use different hosts must set `PIPE_PULSE_GITHUB_WEB_URL`
 to the UI's HTTPS origin so outbound run links remain usable and constrained.
+All duration and storage settings are validated now, but persistence and
+scheduled refresh are not claimed until their linked Issues are complete.
 
 ## Development
 
@@ -150,12 +172,14 @@ See [Security and privacy boundaries](docs/security-and-privacy.md) and
 
 ## Roadmap
 
-- **MVP:** fixture and token modes, multi-repository collection, transparent
+- **MVP:** explicit demo and personal profiles, multi-repository collection, transparent
   metrics, warnings for partial failures, and deep links to workflow runs.
-- **Next:** persisted snapshots, trend and regression views, GitHub App
-  installation flow, configurable observation windows, and OpenTelemetry.
+- **v1.0.0 completion:** persisted snapshots, rate-aware background refresh,
+  failure-first diagnostics, trend and regression views, and operational
+  observability.
 - **Later:** evidence-backed failure clustering and optional explanations that
-  always retain the underlying runs and calculations.
+  always retain the underlying runs and calculations. A GitHub App and webhooks
+  are reconsidered only if the single-operator polling boundary changes.
 
 Workflow mutation and opaque health scoring are intentionally outside the
 roadmap.

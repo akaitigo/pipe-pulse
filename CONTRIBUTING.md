@@ -50,9 +50,15 @@ make docker-build
 docker compose up
 ```
 
-Verify both fixture mode without `GITHUB_TOKEN` and token mode when collection
-behavior changes. Tests should cover success, partial repository failure,
-pagination, malformed upstream data, and retry/flakiness ordering as relevant.
+Verify the fixture-only `demo` profile and the explicitly selected `personal`
+profile when collection behavior changes. Tests must prove that credentials do
+not select or network-enable demo implicitly. They should also cover success,
+partial repository failure, pagination, malformed upstream data, and
+retry/flakiness ordering as relevant.
+
+Use `make run-demo` when switching from personal work: it removes every
+personal-only variable for the child process instead of relying on the current
+shell to be clean.
 
 ## Metric and API changes
 
