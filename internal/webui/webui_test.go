@@ -174,3 +174,59 @@ func TestNeutralHealthStateHasDedicatedStyles(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardTriageSurfaceIsAccessibleAndResponsive(t *testing.T) {
+	t.Parallel()
+
+	index, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`<label for="repository-search">`,
+		`<label for="repository-filter">`,
+		`<label for="window-days">`,
+		`id="filter-results" role="status" aria-live="polite"`,
+		`id="demo-banner"`,
+		`id="coverage-panel"`,
+		`<details class="glossary-panel">`,
+	} {
+		if !strings.Contains(string(index), guard) {
+			t.Errorf("index.html is missing accessibility/product guard %q", guard)
+		}
+	}
+
+	script, err := staticFiles.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`toggle.setAttribute("aria-expanded", "false")`,
+		`if (event.key === "Escape"`,
+		`toggle.focus()`,
+		`window.history.replaceState`,
+		`slice(0, 20)`,
+		`workflowRunLink(run.url || run.html_url, runURLOrigin, evidenceSource)`,
+	} {
+		if !strings.Contains(string(script), guard) {
+			t.Errorf("app.js is missing interaction guard %q", guard)
+		}
+	}
+
+	styles, err := staticFiles.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`min-width: 320px`,
+		`@media (max-width: 390px)`,
+		`@media (prefers-reduced-motion: reduce)`,
+		`@media (prefers-contrast: more)`,
+		`@media (forced-colors: active)`,
+		`min-height: 44px`,
+	} {
+		if !strings.Contains(string(styles), guard) {
+			t.Errorf("app.css is missing responsive/accessibility guard %q", guard)
+		}
+	}
+}

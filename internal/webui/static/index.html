@@ -24,6 +24,8 @@
     <div class="topbar-meta">
       <span class="live-indicator"><span aria-hidden="true"></span>Snapshot</span>
       <span class="source-pill source-pill--loading" id="source-pill">Connecting</span>
+      <button class="refresh-button" id="refresh-button" type="button">Refresh</button>
+      <span class="sr-only" id="refresh-status" role="status" aria-live="polite"></span>
     </div>
   </header>
 
@@ -44,6 +46,40 @@
     </section>
 
     <div id="dashboard" hidden>
+      <section class="refresh-error" id="refresh-error" role="alert" hidden>
+        <div>
+          <strong>Refresh interrupted</strong>
+          <p id="refresh-error-message">The last complete snapshot is still shown.</p>
+        </div>
+        <button class="button button--quiet" id="refresh-error-button" type="button">Try again</button>
+      </section>
+
+      <section class="demo-banner" id="demo-banner" aria-labelledby="demo-title" hidden>
+        <span class="demo-banner-mark" aria-hidden="true">D</span>
+        <div>
+          <p class="eyebrow">Fixture mode</p>
+          <h2 id="demo-title">Synthetic demo data — not your GitHub activity</h2>
+          <p>These runs are bundled examples. They never link to fabricated GitHub Actions runs.</p>
+        </div>
+      </section>
+
+      <section class="coverage-panel" id="coverage-panel" aria-labelledby="coverage-title">
+        <div class="coverage-heading">
+          <div>
+            <p class="eyebrow">Evidence coverage</p>
+            <h2 id="coverage-title">Collection confidence</h2>
+          </div>
+          <p class="freshness" id="freshness-label">Waiting for collection details…</p>
+        </div>
+        <dl class="coverage-grid">
+          <div><dt>Configured</dt><dd id="coverage-configured">—</dd></div>
+          <div><dt>Complete</dt><dd id="coverage-complete">—</dd></div>
+          <div><dt>Partial</dt><dd id="coverage-partial">—</dd></div>
+          <div><dt>Failed</dt><dd id="coverage-failed">—</dd></div>
+        </dl>
+        <p class="coverage-note" id="coverage-observation">Coverage details are unavailable in this API version.</p>
+      </section>
+
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
           <p class="eyebrow">Current reliability</p>
@@ -123,6 +159,35 @@
           <p id="repository-count">0 repositories</p>
         </div>
 
+        <section class="triage-toolbar" aria-labelledby="triage-title">
+          <h3 class="sr-only" id="triage-title">Repository triage controls</h3>
+          <div class="control control--search">
+            <label for="repository-search">Search repositories</label>
+            <input id="repository-search" name="q" type="search" inputmode="search" autocomplete="off" placeholder="owner/repository">
+          </div>
+          <div class="control">
+            <label for="repository-filter">Show</label>
+            <select id="repository-filter" name="filter">
+              <option value="all">All repositories</option>
+              <option value="needs-attention">Needs attention</option>
+              <option value="failures">Failures</option>
+              <option value="flaky">Flaky</option>
+              <option value="slow">Slow (p95 ≥ 10m)</option>
+              <option value="no-data">No data</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="window-days">Observation window</label>
+            <select id="window-days" name="window">
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+          <button class="button button--quiet clear-filters" id="clear-filters-button" type="button">Clear filters</button>
+          <p class="filter-results" id="filter-results" role="status" aria-live="polite">Waiting for repositories…</p>
+        </section>
+
         <div class="repo-table" role="table" aria-label="Repository reliability metrics">
           <div class="repo-table-head" role="row">
             <span role="columnheader">Repository</span>
@@ -141,7 +206,26 @@
           <p>Add repositories to <code>PIPE_PULSE_REPOSITORIES</code>, then refresh this page.</p>
           <button class="button button--quiet" id="empty-retry-button" type="button">Refresh snapshot</button>
         </div>
+
+        <div class="empty-panel" id="filter-empty-state" hidden>
+          <span aria-hidden="true">⌕</span>
+          <h3>No repositories match</h3>
+          <p>Try another repository name or clear the active filter.</p>
+          <button class="button button--quiet" id="filter-empty-button" type="button">Clear filters</button>
+        </div>
       </section>
+
+      <details class="glossary-panel">
+        <summary>How Pipe Pulse calculates these signals</summary>
+        <div class="glossary-grid">
+          <article><h3>Success rate</h3><p>Successful eligible runs divided by every eligible completed run.</p></article>
+          <article><h3>Duration p50 / p95</h3><p>The median and 95th-percentile workflow execution time.</p></article>
+          <article><h3>Queue p50 / p95</h3><p>Time between workflow creation and the start of execution.</p></article>
+          <article><h3>Flaky recovery</h3><p>A failed attempt followed by success for the same GitHub workflow run.</p></article>
+          <article><h3>MTTR</h3><p>Mean time from the first failure in an episode to the next related success.</p></article>
+          <article><h3>Health score</h3><p><code>70% success + 20% non-flaky + 10% queue health</code>. No eligible runs are shown as No data.</p></article>
+        </div>
+      </details>
 
       <footer class="footer">
         <p><span class="footer-mark" aria-hidden="true"></span>Read-only by design. Pipe Pulse never reruns or modifies workflows.</p>
