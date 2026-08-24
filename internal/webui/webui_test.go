@@ -174,3 +174,204 @@ func TestNeutralHealthStateHasDedicatedStyles(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardTriageSurfaceIsAccessibleAndResponsive(t *testing.T) {
+	t.Parallel()
+
+	index, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`<label for="repository-search">`,
+		`<label for="repository-filter">`,
+		`<label for="window-days">`,
+		`id="filter-results" role="status" aria-live="polite"`,
+		`id="demo-banner"`,
+		`id="coverage-panel"`,
+		`<details class="glossary-panel">`,
+	} {
+		if !strings.Contains(string(index), guard) {
+			t.Errorf("index.html is missing accessibility/product guard %q", guard)
+		}
+	}
+
+	script, err := staticFiles.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`toggle.setAttribute("aria-expanded", "false")`,
+		`if (event.key === "Escape"`,
+		`toggle.focus()`,
+		`window.history.replaceState`,
+		`window.history.pushState`,
+		`lastGoodByWindow: new Map()`,
+		`if (state.snapshot) render(state.snapshot)`,
+		`state.snapshotWindowDays === requestedWindowDays`,
+		`state.freshnessTimer = window.setTimeout(updateFreshness, 60000)`,
+		`elements.repositorySearch.value = state.view.query`,
+		`addEventListener("compositionstart"`,
+		`addEventListener("compositionend"`,
+		`if (state.searchComposing || event.isComposing) return`,
+		`slice(0, 20)`,
+		`workflowRunLink(run.url || run.html_url, runURLOrigin, evidenceSource)`,
+	} {
+		if !strings.Contains(string(script), guard) {
+			t.Errorf("app.js is missing interaction guard %q", guard)
+		}
+	}
+
+	styles, err := staticFiles.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		`min-width: 320px`,
+		`@media (max-width: 390px)`,
+		`@media (prefers-reduced-motion: reduce)`,
+		`@media (prefers-contrast: more)`,
+		`@media (forced-colors: active)`,
+		`min-height: 44px`,
+	} {
+		if !strings.Contains(string(styles), guard) {
+			t.Errorf("app.css is missing responsive/accessibility guard %q", guard)
+		}
+	}
+}
+
+func TestDashboardIsJapaneseFirst(t *testing.T) {
+	t.Parallel()
+
+	indexBytes, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := string(indexBytes)
+	for _, guard := range []string{
+		`<html lang="ja">`,
+		`<title>Pipe Pulse — CI の信頼性をひと目で確認</title>`,
+		`<h1 class="sr-only">Pipe Pulse — CI の信頼性ダッシュボード</h1>`,
+		`aria-label="全体の信頼性指標"`,
+		`aria-label="runの結果を示す凡例"`,
+		`fixture デモモード`,
+		`GitHub リポジトリから取得した実データではありません`,
+		`id="filter-help"`,
+		`Flaky recovery`,
+		`MTTR（平均復旧時間）`,
+		`95パーセンタイル`,
+		`workflow（ワークフロー）は、GitHub Actions で定義した一連の自動処理`,
+		`attempt（試行）は、同じrunを再実行するたびに増える番号`,
+		`最後に一度だけ丸めます`,
+		`失敗系run（negative run）が0件の場合はflaky比率を0`,
+		`集計対象run（eligible run）が0件の場合は「データなし」`,
+	} {
+		if !strings.Contains(index, guard) {
+			t.Errorf("index.html is missing Japanese-first guard %q", guard)
+		}
+	}
+
+	for _, untranslated := range []string{
+		"Skip to dashboard",
+		"Try again",
+		"Fixture mode",
+		"Collection confidence",
+		"Success rate",
+		"Passed, then",
+		"No repositories",
+		"Clear filters",
+		"How Pipe Pulse calculates",
+		"Read-only by design",
+	} {
+		if strings.Contains(index, untranslated) {
+			t.Errorf("index.html exposes untranslated English UI copy %q", untranslated)
+		}
+	}
+
+	japanese := regexp.MustCompile(`[ぁ-んァ-ヶ一-龠]`)
+	for _, expression := range []string{`aria-label="([^"]+)"`, `title="([^"]+)"`, `placeholder="([^"]+)"`} {
+		matches := regexp.MustCompile(expression).FindAllStringSubmatch(index, -1)
+		if len(matches) == 0 {
+			t.Errorf("index.html has no attributes matching %q", expression)
+			continue
+		}
+		for _, match := range matches {
+			if !japanese.MatchString(match[1]) {
+				t.Errorf("user-facing attribute is not understandable Japanese: %q", match[1])
+			}
+		}
+	}
+
+	scriptBytes, err := staticFiles.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(scriptBytes)
+	for _, guard := range []string{
+		`const messages = Object.freeze({`,
+		`function t(key, variables)`,
+		`new Intl.NumberFormat("ja-JP"`,
+		`new Intl.DateTimeFormat("ja-JP"`,
+		`timeZone: "Asia/Tokyo"`,
+		`t("jstSuffix")`,
+		`.normalize("NFKC")`,
+		`.toLocaleLowerCase("ja-JP")`,
+		`localizeCollectionWarning(warning)`,
+	} {
+		if !strings.Contains(script, guard) {
+			t.Errorf("app.js is missing Japanese-first runtime guard %q", guard)
+		}
+	}
+
+	for _, untranslated := range []string{
+		"No data",
+		"Unknown time",
+		"Latest eligible run",
+		"Collection failed",
+		"View evidence",
+		"Failures only",
+		"Open workflow run",
+		"Dashboard snapshot updated",
+		"The API did not return",
+	} {
+		if strings.Contains(script, `"`+untranslated) {
+			t.Errorf("app.js exposes untranslated English runtime copy %q", untranslated)
+		}
+	}
+
+	catalogStart := strings.Index(script, "const messages = Object.freeze({")
+	catalogEnd := strings.Index(script, "\n  function t(key, variables)")
+	if catalogStart < 0 || catalogEnd <= catalogStart {
+		t.Fatal("could not locate the Japanese message catalog")
+	}
+	catalog := script[catalogStart:catalogEnd]
+	defined := make(map[string]bool)
+	for _, match := range regexp.MustCompile(`(?m)^    ([A-Za-z][A-Za-z0-9]*):`).FindAllStringSubmatch(catalog, -1) {
+		defined[match[1]] = true
+	}
+	for _, match := range regexp.MustCompile(`\bt\("([A-Za-z][A-Za-z0-9]*)"`).FindAllStringSubmatch(script, -1) {
+		if !defined[match[1]] {
+			t.Errorf("app.js references undefined translation key %q", match[1])
+		}
+	}
+
+	stylesBytes, err := staticFiles.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := string(stylesBytes)
+	for _, guard := range []string{
+		`"Hiragino Sans"`,
+		`"Noto Sans JP"`,
+		`line-break: strict`,
+		`overflow-wrap: anywhere`,
+		`.repo-name-copy strong`,
+		`white-space: normal`,
+		`content: "健全性"`,
+		`content: "実行時間 p50 / p95"`,
+	} {
+		if !strings.Contains(styles, guard) {
+			t.Errorf("app.css is missing Japanese/mobile guard %q", guard)
+		}
+	}
+}

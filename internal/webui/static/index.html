@@ -1,55 +1,92 @@
 <!doctype html>
-<html lang="en">
+<html lang="ja">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#07110f">
-  <meta name="description" content="A focused reliability dashboard for GitHub Actions.">
-  <title>Pipe Pulse — CI reliability at a glance</title>
+  <meta name="description" content="GitHub Actions の CI 信頼性を、失敗から優先して確認できるダッシュボードです。">
+  <title>Pipe Pulse — CI の信頼性をひと目で確認</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
 </head>
 <body id="app">
-  <a class="skip-link" href="#main-content">Skip to dashboard</a>
+  <a class="skip-link" href="#main-content">ダッシュボードへ移動</a>
 
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Pipe Pulse home">
+    <a class="brand" href="/" aria-label="Pipe Pulse ホーム">
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <span>
         <strong>PIPE PULSE</strong>
-        <small>CI reliability monitor</small>
+        <small>CI 信頼性モニター</small>
       </span>
     </a>
     <div class="topbar-meta">
-      <span class="live-indicator"><span aria-hidden="true"></span>Snapshot</span>
-      <span class="source-pill source-pill--loading" id="source-pill">Connecting</span>
+      <span class="live-indicator"><span aria-hidden="true"></span>スナップショット</span>
+      <span class="source-pill source-pill--loading" id="source-pill">接続中</span>
+      <button class="refresh-button" id="refresh-button" type="button">更新</button>
+      <span class="sr-only" id="refresh-status" role="status" aria-live="polite"></span>
     </div>
   </header>
 
   <main id="main-content" tabindex="-1">
+    <h1 class="sr-only">Pipe Pulse — CI の信頼性ダッシュボード</h1>
     <section class="state-panel state-panel--loading" id="loading-state" aria-live="polite" aria-busy="true">
       <div class="loading-pulse" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
-      <p>Reading the latest workflow pulse…</p>
+      <p>最新の workflow 状況を読み込んでいます…</p>
     </section>
 
     <section class="state-panel state-panel--error" id="error-state" role="alert" hidden>
       <span class="state-icon" aria-hidden="true">!</span>
       <div>
-        <p class="eyebrow">Connection interrupted</p>
-        <h1>We couldn’t read the dashboard snapshot.</h1>
-        <p id="error-message">The API did not return a usable response.</p>
-        <button class="button" id="retry-button" type="button">Try again</button>
+        <p class="eyebrow">接続が中断されました</p>
+        <h2>ダッシュボードのスナップショットを取得できませんでした。</h2>
+        <p id="error-message">API から利用可能な応答を受け取れませんでした。</p>
+        <button class="button" id="retry-button" type="button">再試行</button>
       </div>
     </section>
 
     <div id="dashboard" hidden>
+      <section class="refresh-error" id="refresh-error" role="alert" hidden>
+        <div>
+          <strong>更新が中断されました</strong>
+          <p id="refresh-error-message">最後に正常取得したスナップショットを表示しています。</p>
+        </div>
+        <button class="button button--quiet" id="refresh-error-button" type="button">再試行</button>
+      </section>
+
+      <section class="demo-banner" id="demo-banner" aria-labelledby="demo-title" hidden>
+        <span class="demo-banner-mark" aria-hidden="true">D</span>
+        <div>
+          <p class="eyebrow">fixture デモモード</p>
+          <h2 id="demo-title">合成デモデータです — GitHub リポジトリから取得した実データではありません</h2>
+          <p>表示中の run は同梱された例です。実在しない GitHub Actions run へのリンクは生成しません。</p>
+        </div>
+      </section>
+
+      <section class="coverage-panel" id="coverage-panel" aria-labelledby="coverage-title">
+        <div class="coverage-heading">
+          <div>
+            <p class="eyebrow">取得できた証拠の範囲</p>
+            <h2 id="coverage-title">データ収集の状態</h2>
+          </div>
+          <p class="freshness" id="freshness-label">収集情報を待っています…</p>
+        </div>
+        <dl class="coverage-grid">
+          <div><dt>設定済み</dt><dd id="coverage-configured">—</dd></div>
+          <div><dt>取得完了</dt><dd id="coverage-complete">—</dd></div>
+          <div><dt>一部取得</dt><dd id="coverage-partial">—</dd></div>
+          <div><dt>取得失敗</dt><dd id="coverage-failed">—</dd></div>
+        </dl>
+        <p class="coverage-note" id="coverage-observation">このAPIバージョンでは取得範囲の詳細を確認できません。</p>
+      </section>
+
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <p class="eyebrow">Current reliability</p>
-          <h1 id="hero-title">Your delivery system has a pulse.</h1>
-          <p class="hero-summary" id="hero-summary">A fresh view of every completed GitHub Actions run.</p>
-          <p class="snapshot-time">Updated <time id="generated-at">—</time></p>
+          <p class="eyebrow">現在の信頼性</p>
+          <h2 id="hero-title">デリバリーの状態を確認できます。</h2>
+          <p class="hero-summary" id="hero-summary">集計対象となる GitHub Actions run を新しい順に確認できます。</p>
+          <p class="snapshot-time">更新日時 <time id="generated-at">—</time></p>
         </div>
 
         <div class="score-card" id="score-card">
@@ -57,59 +94,59 @@
           <div class="score-value">
             <strong id="overall-score">—</strong><span>/100</span>
           </div>
-          <p id="score-label">Calculating</p>
+          <p id="score-label">計算中</p>
           <progress id="overall-progress" max="100" value="0"><span id="overall-progress-text">0%</span></progress>
         </div>
       </section>
 
-      <section class="metric-grid" aria-label="Overall metrics">
+      <section class="metric-grid" aria-label="全体の信頼性指標">
         <article class="metric-card metric-card--success">
-          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">✓</span><span>Success rate</span></div>
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">✓</span><span>成功率</span></div>
           <strong id="success-rate">—</strong>
           <progress id="success-progress" max="100" value="0"><span id="success-progress-text">0%</span></progress>
-          <p id="success-detail">Across completed runs</p>
+          <p id="success-detail">集計対象の完了runを集計</p>
         </article>
         <article class="metric-card metric-card--latency">
-          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↗</span><span>Median repo p95</span></div>
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↗</span><span>リポジトリ別 p95 の中央値</span></div>
           <strong id="p95-duration">—</strong>
-          <p>Workflow duration</p>
+          <p><abbr title="95パーセンタイル。runの95%がこの時間以内に完了します">p95</abbr> workflow 実行時間</p>
         </article>
         <article class="metric-card metric-card--flaky">
-          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↻</span><span>Flaky recoveries</span></div>
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↻</span><span>Flaky recovery</span></div>
           <strong id="flaky-recoveries">—</strong>
-          <p>Failed, then passed on retry</p>
+          <p>失敗後の再試行で成功したrun</p>
         </article>
         <article class="metric-card metric-card--mttr">
-          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">⌁</span><span>Median MTTR</span></div>
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">⌁</span><span>リポジトリ別 MTTR の中央値</span></div>
           <strong id="median-mttr">—</strong>
-          <p>Observed recovery time</p>
+          <p><abbr title="Mean Time To Recovery。障害区間の最初の失敗から、関連する次の成功までの平均時間">MTTR（平均復旧時間）</abbr></p>
         </article>
       </section>
 
       <section class="panel pulse-panel" aria-labelledby="pulse-title">
         <div class="section-heading">
           <div>
-            <p class="eyebrow">Recent activity</p>
-            <h2 id="pulse-title">Workflow heartbeat</h2>
+            <p class="eyebrow">直近の動き</p>
+            <h2 id="pulse-title">Workflow の推移</h2>
           </div>
-          <div class="legend" aria-label="Run status legend">
-            <span><i class="legend-dot legend-dot--success"></i>Passed</span>
-            <span><i class="legend-dot legend-dot--failure"></i>Failed</span>
+          <div class="legend" aria-label="runの結果を示す凡例">
+            <span><i class="legend-dot legend-dot--success"></i>成功</span>
+            <span><i class="legend-dot legend-dot--failure"></i>失敗</span>
           </div>
         </div>
         <div class="pulse-chart-wrap">
-          <canvas id="pulse-chart" height="230" role="img" aria-label="Timeline of recent completed workflow runs"></canvas>
-          <div class="chart-empty" id="chart-empty" hidden>No completed runs in this snapshot.</div>
+          <canvas id="pulse-chart" height="230" role="img" aria-label="直近に完了したworkflow runの時系列"></canvas>
+          <div class="chart-empty" id="chart-empty" hidden>このスナップショットには完了runがありません。</div>
         </div>
-        <div class="chart-axis" aria-hidden="true"><span>Earlier</span><span>Latest run</span></div>
+        <div class="chart-axis" aria-hidden="true"><span>過去</span><span>最新run</span></div>
         <p class="sr-only" id="pulse-description"></p>
       </section>
 
       <section class="warning-panel" id="warning-panel" aria-labelledby="warning-title" hidden>
         <div class="warning-icon" aria-hidden="true">!</div>
         <div>
-          <p class="eyebrow">Partial snapshot</p>
-          <h2 id="warning-title">Some repositories could not be collected</h2>
+          <p class="eyebrow">一部のみ取得したスナップショット</p>
+          <h2 id="warning-title">収集できなかったリポジトリがあります</h2>
           <ul id="warning-list"></ul>
         </div>
       </section>
@@ -117,19 +154,49 @@
       <section class="repositories" aria-labelledby="repositories-title">
         <div class="section-heading section-heading--repos">
           <div>
-            <p class="eyebrow">Repository detail</p>
-            <h2 id="repositories-title">Every pipeline, one rhythm</h2>
+            <p class="eyebrow">リポジトリの詳細</p>
+            <h2 id="repositories-title">確認が必要なリポジトリから表示</h2>
           </div>
-          <p id="repository-count">0 repositories</p>
+          <p id="repository-count">0 リポジトリ</p>
         </div>
 
-        <div class="repo-table" role="table" aria-label="Repository reliability metrics">
+        <section class="triage-toolbar" aria-labelledby="triage-title">
+          <h3 class="sr-only" id="triage-title">リポジトリの絞り込み</h3>
+          <div class="control control--search">
+            <label for="repository-search">リポジトリを検索</label>
+            <input id="repository-search" name="q" type="search" inputmode="search" autocomplete="off" placeholder="例: owner/repository" aria-describedby="filter-help">
+          </div>
+          <div class="control">
+            <label for="repository-filter">表示する状態</label>
+            <select id="repository-filter" name="filter" aria-describedby="filter-help">
+              <option value="all">すべてのリポジトリ</option>
+              <option value="needs-attention">確認が必要</option>
+              <option value="failures">失敗あり</option>
+              <option value="flaky">flaky recovery あり</option>
+              <option value="slow">低速（p95が10分以上）</option>
+              <option value="no-data">データなし</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="window-days">観測期間</label>
+            <select id="window-days" name="window">
+              <option value="7">直近7日</option>
+              <option value="30">直近30日</option>
+              <option value="90">直近90日</option>
+            </select>
+          </div>
+          <button class="button button--quiet clear-filters" id="clear-filters-button" type="button">絞り込みを解除</button>
+          <p class="filter-help" id="filter-help">検索と状態を同時に指定した場合は、両方の条件に一致するリポジトリだけを表示します。</p>
+          <p class="filter-results" id="filter-results" role="status" aria-live="polite">リポジトリを読み込んでいます…</p>
+        </section>
+
+        <div class="repo-table" role="table" aria-label="リポジトリ別の信頼性指標">
           <div class="repo-table-head" role="row">
-            <span role="columnheader">Repository</span>
-            <span role="columnheader">Health</span>
-            <span role="columnheader">Runs</span>
-            <span role="columnheader">Duration p50 / p95</span>
-            <span role="columnheader">Queue p50 / p95</span>
+            <span role="columnheader">リポジトリ</span>
+            <span role="columnheader">健全性</span>
+            <span role="columnheader">run数</span>
+            <span role="columnheader">実行時間 p50 / p95</span>
+            <span role="columnheader">待機時間 p50 / p95</span>
             <span role="columnheader">MTTR</span>
           </div>
           <div id="repository-list" role="presentation"></div>
@@ -137,15 +204,34 @@
 
         <div class="empty-panel" id="empty-state" hidden>
           <span aria-hidden="true">∅</span>
-          <h3>No repositories in this snapshot</h3>
-          <p>Add repositories to <code>PIPE_PULSE_REPOSITORIES</code>, then refresh this page.</p>
-          <button class="button button--quiet" id="empty-retry-button" type="button">Refresh snapshot</button>
+          <h3>このスナップショットにはリポジトリがありません</h3>
+          <p><code>PIPE_PULSE_REPOSITORIES</code> にリポジトリを追加してから、このページを更新してください。</p>
+          <button class="button button--quiet" id="empty-retry-button" type="button">スナップショットを更新</button>
+        </div>
+
+        <div class="empty-panel" id="filter-empty-state" hidden>
+          <span aria-hidden="true">⌕</span>
+          <h3>条件に一致するリポジトリがありません</h3>
+          <p>別のリポジトリ名で検索するか、絞り込みを解除してください。</p>
+          <button class="button button--quiet" id="filter-empty-button" type="button">絞り込みを解除</button>
         </div>
       </section>
 
+      <details class="glossary-panel">
+        <summary>Pipe Pulse の指標と計算方法</summary>
+        <div class="glossary-grid">
+          <article><h3>成功率</h3><p>集計対象となる完了runのうち、成功したrunの割合です。</p></article>
+          <article><h3>実行時間 p50 / p95</h3><p><abbr title="50パーセンタイル">p50</abbr>は中央値、<abbr title="95パーセンタイル">p95</abbr>はrunの95%が収まるworkflow実行時間です。workflow（ワークフロー）は、GitHub Actions で定義した一連の自動処理を指します。</p></article>
+          <article><h3>待機時間 p50 / p95</h3><p>workflow作成から実行開始までの待機時間を、p50とp95で示します。</p></article>
+          <article><h3>Flaky recovery</h3><p>同じGitHub workflow runで、失敗したattemptの後に成功した状態です。attempt（試行）は、同じrunを再実行するたびに増える番号です。</p></article>
+          <article><h3>MTTR</h3><p>障害区間ごとに、最初の失敗から関連する次の成功までを求めた平均復旧時間です。上のカードは、リポジトリ別 MTTR の中央値を示します。</p></article>
+          <article><h3>健全性スコア</h3><p><code>70 × 成功率 + 20 × (1 − min(flaky recovery数 ÷ negative run数, 1)) + 10 × (1 − min(p95待機秒数 ÷ 600, 1))</code>を計算し、最後に一度だけ丸めます。失敗系run（negative run）が0件の場合はflaky比率を0、集計対象run（eligible run）が0件の場合は「データなし」とします。</p></article>
+        </div>
+      </details>
+
       <footer class="footer">
-        <p><span class="footer-mark" aria-hidden="true"></span>Read-only by design. Pipe Pulse never reruns or modifies workflows.</p>
-        <p id="snapshot-source">Source: —</p>
+        <p><span class="footer-mark" aria-hidden="true"></span>読み取り専用です。Pipe Pulse がworkflowを再実行・変更することはありません。</p>
+        <p id="snapshot-source">データソース: —</p>
       </footer>
     </div>
   </main>

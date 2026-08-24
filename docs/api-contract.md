@@ -8,9 +8,10 @@ Returns `200 OK` with:
 {"status":"ok"}
 ```
 
-## `GET /api/v1/dashboard`
+## `GET /api/v1/dashboard?window_days=7|30|90`
 
-Returns the current reliability snapshot:
+Returns the current reliability snapshot. `window_days` is optional and defaults
+to `90`:
 
 ```json
 {
@@ -22,6 +23,7 @@ Returns the current reliability snapshot:
     "completed_at": "2026-08-24T10:00:12Z",
     "observation_from": "2026-05-26T10:00:00Z",
     "observation_to": "2026-08-24T10:00:00Z",
+    "observation_window_days": 90,
     "configured_repositories": 1,
     "complete_repositories": 1,
     "partial_repositories": 0,
@@ -115,6 +117,13 @@ Returns the current reliability snapshot:
 - The logical observation window is the half-open UTC interval
   `[observation_from, observation_to)`. `observation_to` is sampled when the
   collection starts, so a slow collection does not silently stretch the window.
+- `observation_window_days` is the selected rolling width (`7`, `30`, or `90`).
+  Omitting `window_days` selects `90`. Each width has an independent cache entry,
+  and cached responses retain their original collection and observation times.
+- Unknown query parameters and empty, repeated, malformed, non-integer, or
+  unsupported `window_days` values return `400 Bad Request` before collection.
+  The response is a non-reflective JSON object such as
+  `{"error":"window_days は 7、30、90 のいずれかを指定してください"}`.
 - Repository collection status is `complete`, `partial`, or `failed`. A clean
   response with zero eligible runs is `complete`; an error with accurate
   evidence is `partial`; an error without evidence is `failed`.

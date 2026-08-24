@@ -77,7 +77,8 @@ specified in [Metric definitions](metrics.md).
 The server owns both surfaces:
 
 - `GET /healthz` is a shallow process-health endpoint.
-- `GET /api/v1/dashboard` returns the current snapshot.
+- `GET /api/v1/dashboard?window_days=7|30|90` returns the current snapshot;
+  omission preserves the 90-day default.
 - `/` serves the dashboard assets embedded in the binary.
 
 The shared response schema is specified in [Dashboard API contract](api-contract.md).
@@ -86,8 +87,9 @@ token and does not call GitHub's API directly. It renders a workflow-run link
 only when its HTTPS origin exactly matches the server-provided, operator-derived
 `run_url_origin` and its path has the expected Actions-run shape.
 
-Collection timestamps distinguish work start and completion from the half-open
-90-day evidence window. Per-repository listed and eligible counts, cap
+Collection timestamps distinguish work start and completion from the selected
+half-open UTC evidence window. The supported rolling widths are 7, 30, and 90
+days. Per-repository listed and eligible counts, cap
 truncation, and redacted warnings allow callers to distinguish a healthy empty
 repository from missing evidence. Cached reads retain the original timestamps.
 
@@ -103,8 +105,10 @@ native-versus-Compose loopback boundary.
 
 The transitional implementation still keeps source data and calculated
 snapshots in process memory; GitHub remains the source of truth. A short
-one-minute cache serializes collection and prevents concurrent browser requests
-from multiplying GitHub API work. SQLite persistence and a request-independent
+one-minute cache is partitioned by observation-window width. Collection remains
+serialized, so concurrent browser requests for the same width share one
+immutable snapshot without multiplying GitHub API work or mixing evidence from
+another width. SQLite persistence and a request-independent
 refresh coordinator are explicitly tracked work and must not be inferred from
 their validated configuration fields. The single binary listens on
 `127.0.0.1:8080` by default. The container runs as a non-root user with no Linux
