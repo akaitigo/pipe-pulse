@@ -24,7 +24,6 @@ const (
 	userAgent              = "pipe-pulse/0.1"
 	defaultMaxRuns         = 300
 	defaultAttemptRequests = 50
-	observationWindow      = 90 * 24 * time.Hour
 	maxResponseBytes       = 8 << 20
 	maxErrorBytes          = 4 << 10
 )
@@ -53,7 +52,6 @@ type Client struct {
 	apiVersion         string
 	token              string
 	httpClient         *http.Client
-	now                func() time.Time
 	maxRuns            int
 	maxAttemptRequests int
 	maxPages           int
@@ -97,11 +95,6 @@ func NewClient(options Options) (*Client, error) {
 	if parsedVersion, parseErr := time.Parse("2006-01-02", apiVersion); parseErr != nil || parsedVersion.Format("2006-01-02") != apiVersion {
 		return nil, fmt.Errorf("GitHub API version %q must have YYYY-MM-DD form", apiVersion)
 	}
-	now := options.Now
-	if now == nil {
-		now = time.Now
-	}
-
 	httpClient := options.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
@@ -145,7 +138,6 @@ func NewClient(options Options) (*Client, error) {
 		apiVersion:         apiVersion,
 		token:              options.Token,
 		httpClient:         httpClient,
-		now:                now,
 		maxRuns:            maxRuns,
 		maxAttemptRequests: maxAttemptRequests,
 		maxPages:           maxPages,
@@ -157,33 +149,60 @@ func (c *Client) RunURLOrigin() string {
 	return c.runURLOrigin
 }
 
+// MaxRunsPerRepository returns the list-record cap applied to each collection.
+func (c *Client) MaxRunsPerRepository() int {
+	return c.maxRuns
+}
+
 // ListWorkflowRuns returns completed workflow attempts for owner/repository.
 // Prior attempts of any re-run are fetched so metrics can observe intermediate
 // recovery and failure states hidden by the list endpoint.
-func (c *Client) ListWorkflowRuns(ctx context.Context, repository string) ([]domain.WorkflowRun, error) {
+func (c *Client) ListWorkflowRuns(ctx context.Context, repository string, window domain.ObservationWindow) (domain.CollectionResult, error) {
+	result := domain.CollectionResult{Runs: []domain.WorkflowRun{}}
+	if window.From.IsZero() || window.To.IsZero() {
+		return result, errors.New("observation window bounds must be non-zero")
+	}
+	if !window.From.Before(window.To) {
+		return result, errors.New("observation window From must be before To")
+	}
+	window.From = window.From.UTC()
+	window.To = window.To.UTC()
 	owner, name, err := splitRepository(repository)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	endpoint, err := url.JoinPath(c.baseURL.String(), "repos", owner, name, "actions", "runs")
 	if err != nil {
-		return nil, fmt.Errorf("build workflow runs URL: %w", err)
+		return result, fmt.Errorf("build workflow runs URL: %w", err)
 	}
 	first, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("parse workflow runs URL: %w", err)
+		return result, fmt.Errorf("parse workflow runs URL: %w", err)
 	}
 	query := first.Query()
 	query.Set("status", "completed")
 	query.Set("per_page", strconv.Itoa(min(c.maxRuns, 100)))
-	// Bound the observation period at the source as well as bounding result count.
-	// An injected clock keeps tests and future snapshot replay deterministic.
-	query.Set("created", ">="+c.now().UTC().Add(-observationWindow).Format(time.RFC3339))
+	// GitHub's range syntax includes both endpoints. Keep the source query narrow,
+	// then enforce the dashboard's half-open interval on raw created_at evidence.
+	query.Set("created", window.From.UTC().Format(time.RFC3339)+".."+window.To.UTC().Format(time.RFC3339))
 	first.RawQuery = query.Encode()
 
-	rawRuns, err := c.listPages(ctx, first)
+	listed, err := c.listPages(ctx, first)
+	result.ListedRuns = listed.listedRuns
+	result.Truncated = listed.truncated
 	if err != nil {
-		return nil, fmt.Errorf("list %s workflow runs: %w", repository, err)
+		return result, fmt.Errorf("list %s workflow runs: %w", repository, err)
+	}
+
+	rawRuns := make([]apiWorkflowRun, 0, len(listed.runs))
+	for _, raw := range listed.runs {
+		createdAt, parseErr := parseTimestamp(raw.CreatedAt, "created_at")
+		if parseErr != nil {
+			return result, fmt.Errorf("decode %s run %d: %w", repository, raw.ID, parseErr)
+		}
+		if window.ContainsCreatedAt(createdAt) {
+			rawRuns = append(rawRuns, raw)
+		}
 	}
 
 	latestRuns := make([]apiWorkflowRun, len(rawRuns))
@@ -207,7 +226,11 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, repository string) ([]dom
 		}
 		latest, fetchErr := c.getAttempt(ctx, owner, name, raw.ID, raw.RunAttempt)
 		if fetchErr != nil {
-			return nil, fmt.Errorf("get %s run %d attempt %d: %w", repository, raw.ID, raw.RunAttempt, fetchErr)
+			// Keep evidence whose timestamps are still trustworthy: every ordinary
+			// first attempt plus reruns whose latest endpoint was already fetched.
+			// Unfetched reruns and malformed records are deliberately omitted.
+			result.Runs = normalizeAvailableLatestRuns(repository, rawRuns, latestRuns, latestFetched)
+			return result, fmt.Errorf("get %s run %d attempt %d: %w", repository, raw.ID, raw.RunAttempt, fetchErr)
 		}
 		latestRuns[index] = latest
 		latestFetched[index] = true
@@ -228,11 +251,13 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, repository string) ([]dom
 			for attempt := 1; attempt < raw.RunAttempt && attemptRequests < c.maxAttemptRequests; attempt++ {
 				prior, fetchErr := c.getAttempt(ctx, owner, name, raw.ID, attempt)
 				if fetchErr != nil {
-					return nil, fmt.Errorf("get %s run %d attempt %d: %w", repository, raw.ID, attempt, fetchErr)
+					result.Runs = runs
+					return result, fmt.Errorf("get %s run %d attempt %d: %w", repository, raw.ID, attempt, fetchErr)
 				}
 				converted, convertErr := prior.toDomain(repository, true)
 				if convertErr != nil {
-					return nil, fmt.Errorf("decode %s run %d attempt %d: %w", repository, raw.ID, attempt, convertErr)
+					result.Runs = runs
+					return result, fmt.Errorf("decode %s run %d attempt %d: %w", repository, raw.ID, attempt, convertErr)
 				}
 				runs = append(runs, converted)
 				attemptRequests++
@@ -243,56 +268,84 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, repository string) ([]dom
 
 		converted, convertErr := latestRuns[index].toDomain(repository, latestFetched[index])
 		if convertErr != nil {
-			return nil, fmt.Errorf("decode %s run %d: %w", repository, raw.ID, convertErr)
+			result.Runs = runs
+			return result, fmt.Errorf("decode %s run %d: %w", repository, raw.ID, convertErr)
 		}
 		runs = append(runs, converted)
 	}
+	result.Runs = runs
 	if omittedLatestAttempts > 0 || omittedPriorAttempts > 0 {
-		return runs, fmt.Errorf(
+		return result, fmt.Errorf(
 			"attempt request limit reached; omitted %d latest rerun attempts and %d prior attempts",
 			omittedLatestAttempts,
 			omittedPriorAttempts,
 		)
 	}
-	return runs, nil
+	return result, nil
 }
 
-func (c *Client) listPages(ctx context.Context, next *url.URL) ([]apiWorkflowRun, error) {
-	runs := make([]apiWorkflowRun, 0, min(c.maxRuns, 100))
+func normalizeAvailableLatestRuns(repository string, rawRuns, latestRuns []apiWorkflowRun, latestFetched []bool) []domain.WorkflowRun {
+	runs := make([]domain.WorkflowRun, 0, len(rawRuns))
+	for index, raw := range rawRuns {
+		if raw.RunAttempt > 1 && !latestFetched[index] {
+			continue
+		}
+		converted, err := latestRuns[index].toDomain(repository, latestFetched[index])
+		if err != nil {
+			continue
+		}
+		runs = append(runs, converted)
+	}
+	return runs
+}
+
+type listedWorkflowRuns struct {
+	runs       []apiWorkflowRun
+	listedRuns int
+	truncated  bool
+}
+
+func (c *Client) listPages(ctx context.Context, next *url.URL) (listedWorkflowRuns, error) {
+	result := listedWorkflowRuns{runs: make([]apiWorkflowRun, 0, min(c.maxRuns, 100))}
 	seen := make(map[string]struct{})
 	pages := 0
-	for next != nil && len(runs) < c.maxRuns {
+	for next != nil {
 		if pages >= c.maxPages {
-			return nil, fmt.Errorf("GitHub pagination exceeded %d pages", c.maxPages)
+			return result, fmt.Errorf("GitHub pagination exceeded %d pages", c.maxPages)
 		}
 		pageKey := next.String()
 		if _, exists := seen[pageKey]; exists {
-			return nil, errors.New("GitHub pagination link cycle detected")
+			return result, errors.New("GitHub pagination link cycle detected")
 		}
 		seen[pageKey] = struct{}{}
 		pages++
 		var page workflowRunsResponse
 		response, err := c.getJSON(ctx, next, &page)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
-		remaining := c.maxRuns - len(runs)
+		remaining := c.maxRuns - len(result.runs)
 		if len(page.WorkflowRuns) > remaining {
-			page.WorkflowRuns = page.WorkflowRuns[:remaining]
+			result.listedRuns += remaining
+			result.runs = append(result.runs, page.WorkflowRuns[:remaining]...)
+			result.truncated = true
+			return result, nil
 		}
-		runs = append(runs, page.WorkflowRuns...)
-		if len(runs) >= c.maxRuns {
-			break
-		}
+		result.listedRuns += len(page.WorkflowRuns)
+		result.runs = append(result.runs, page.WorkflowRuns...)
 		next, err = nextURL(response.Request.URL, response.Header.Values("Link"))
 		if err != nil {
-			return nil, errors.New(c.redact(err.Error()))
+			return result, errors.New(c.redact(err.Error()))
 		}
 		if next != nil && !sameOrigin(c.baseURL, next) {
-			return nil, errors.New("GitHub pagination link points to a different origin")
+			return result, errors.New("GitHub pagination link points to a different origin")
+		}
+		if len(result.runs) >= c.maxRuns {
+			result.truncated = next != nil
+			return result, nil
 		}
 	}
-	return runs, nil
+	return result, nil
 }
 
 func (c *Client) getAttempt(ctx context.Context, owner, repository string, runID int64, attempt int) (apiWorkflowRun, error) {

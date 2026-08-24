@@ -147,9 +147,10 @@ be substituted for one another:
   by the cycle. The intended interval is half-open, `[from, to)`, and is distinct
   from the wall-clock duration of collection.
 - **Generated**: when a particular immutable snapshot value is materialized.
-  The transitional synchronous implementation samples `generated_at` as
-  snapshot assembly begins; it is therefore an identity timestamp, not proof of
-  collection completion or freshness.
+  The synchronous coverage implementation samples `generated_at` when assembly
+  finishes, so it equals that snapshot's collection completion time. It is an
+  identity timestamp, not proof that every repository succeeded and not a
+  substitute for repository-level last success.
 - **Persisted**: when the transaction containing that snapshot commits. It is
   absent until a store exists and must never be invented for an in-memory
   snapshot.
