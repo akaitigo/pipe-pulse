@@ -15,7 +15,8 @@ Returns the current reliability snapshot:
 ```json
 {
   "generated_at": "2026-08-24T10:00:00Z",
-  "source": "fixture",
+  "source": "github",
+  "run_url_origin": "https://github.com",
   "overall": {
     "score": 88,
     "total_runs": 42,
@@ -58,15 +59,25 @@ Returns the current reliability snapshot:
 - Durations are non-negative integer seconds.
 - `mttr_seconds` is `null` when no observed failure has a later successful run.
 - `source` is `github`, `fixture`, or `mixed`.
+- `run_url_origin` is the exact HTTPS origin against which the browser validates
+  outbound workflow-run links. A link on any other origin is not rendered.
+- GitHub snapshots provide run URLs when the upstream value passes that policy.
+  Fixture snapshots use an empty `url` because their run IDs are synthetic.
 - A repository failure must not fail the whole response. It is reported in
   `warnings`, while successfully collected repositories remain available.
-- `runs` is newest first and bounded to the 20 most recent completed runs.
+- When a bounded attempt expansion returns accurate partial evidence, that
+  repository remains present and the omitted evidence is called out in
+  `warnings`; inaccurate list-only rerun timestamps are never substituted.
+- `runs` is newest first and bounded to the 20 most recent eligible completed
+  runs. Neutral, skipped, queued, and in-progress runs are omitted.
 
 ## Runtime configuration
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `PIPE_PULSE_ADDR` | HTTP listen address | `:8080` |
+| `PIPE_PULSE_ADDR` | HTTP listen address | `127.0.0.1:8080` |
 | `PIPE_PULSE_REPOSITORIES` | Comma-separated `owner/repo` names | demo repositories |
 | `GITHUB_TOKEN` | Optional fine-grained read-only token | fixture mode |
 | `PIPE_PULSE_GITHUB_API_URL` | GitHub API base URL for tests/GHE | `https://api.github.com` |
+| `PIPE_PULSE_GITHUB_API_VERSION` | REST version accepted by GitHub/GHES | `2026-03-10` |
+| `PIPE_PULSE_GITHUB_WEB_URL` | HTTPS origin allowed for outbound run links | inferred from API URL |

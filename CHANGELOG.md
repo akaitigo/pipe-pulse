@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to Pipe Pulse will be documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Initial read-only GitHub Actions reliability dashboard with live GitHub and
+  deterministic fixture modes.
+- Success rate, duration and queue percentiles, flaky rerun recovery, MTTR,
+  and a transparent composite score over a bounded 90-day observation window.
+- Embedded responsive web UI, container image, CI checks, and operating docs.
+
+[Unreleased]: https://github.com/akaitigo/pipe-pulse/commits/main
