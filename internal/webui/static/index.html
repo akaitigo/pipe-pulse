@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07110f">
+  <meta name="description" content="A focused reliability dashboard for GitHub Actions.">
+  <title>Pipe Pulse — CI reliability at a glance</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body id="app">
+  <a class="skip-link" href="#main-content">Skip to dashboard</a>
+
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Pipe Pulse home">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span>
+        <strong>PIPE PULSE</strong>
+        <small>CI reliability monitor</small>
+      </span>
+    </a>
+    <div class="topbar-meta">
+      <span class="live-indicator"><span aria-hidden="true"></span>Snapshot</span>
+      <span class="source-pill source-pill--loading" id="source-pill">Connecting</span>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <section class="state-panel state-panel--loading" id="loading-state" aria-live="polite" aria-busy="true">
+      <div class="loading-pulse" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+      <p>Reading the latest workflow pulse…</p>
+    </section>
+
+    <section class="state-panel state-panel--error" id="error-state" role="alert" hidden>
+      <span class="state-icon" aria-hidden="true">!</span>
+      <div>
+        <p class="eyebrow">Connection interrupted</p>
+        <h1>We couldn’t read the dashboard snapshot.</h1>
+        <p id="error-message">The API did not return a usable response.</p>
+        <button class="button" id="retry-button" type="button">Try again</button>
+      </div>
+    </section>
+
+    <div id="dashboard" hidden>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">Current reliability</p>
+          <h1 id="hero-title">Your delivery system has a pulse.</h1>
+          <p class="hero-summary" id="hero-summary">A fresh view of every completed GitHub Actions run.</p>
+          <p class="snapshot-time">Updated <time id="generated-at">—</time></p>
+        </div>
+
+        <div class="score-card" id="score-card">
+          <div class="score-orbit" aria-hidden="true"><span></span><i></i></div>
+          <div class="score-value">
+            <strong id="overall-score">—</strong><span>/100</span>
+          </div>
+          <p id="score-label">Calculating</p>
+          <progress id="overall-progress" max="100" value="0"><span id="overall-progress-text">0%</span></progress>
+        </div>
+      </section>
+
+      <section class="metric-grid" aria-label="Overall metrics">
+        <article class="metric-card metric-card--success">
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">✓</span><span>Success rate</span></div>
+          <strong id="success-rate">—</strong>
+          <progress id="success-progress" max="100" value="0"><span id="success-progress-text">0%</span></progress>
+          <p id="success-detail">Across completed runs</p>
+        </article>
+        <article class="metric-card metric-card--latency">
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↗</span><span>Median repo p95</span></div>
+          <strong id="p95-duration">—</strong>
+          <p>Workflow duration</p>
+        </article>
+        <article class="metric-card metric-card--flaky">
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">↻</span><span>Flaky recoveries</span></div>
+          <strong id="flaky-recoveries">—</strong>
+          <p>Failed, then passed on retry</p>
+        </article>
+        <article class="metric-card metric-card--mttr">
+          <div class="metric-header"><span class="metric-symbol" aria-hidden="true">⌁</span><span>Median MTTR</span></div>
+          <strong id="median-mttr">—</strong>
+          <p>Observed recovery time</p>
+        </article>
+      </section>
+
+      <section class="panel pulse-panel" aria-labelledby="pulse-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Recent activity</p>
+            <h2 id="pulse-title">Workflow heartbeat</h2>
+          </div>
+          <div class="legend" aria-label="Run status legend">
+            <span><i class="legend-dot legend-dot--success"></i>Passed</span>
+            <span><i class="legend-dot legend-dot--failure"></i>Failed</span>
+          </div>
+        </div>
+        <div class="pulse-chart-wrap">
+          <canvas id="pulse-chart" height="230" role="img" aria-label="Timeline of recent completed workflow runs"></canvas>
+          <div class="chart-empty" id="chart-empty" hidden>No completed runs in this snapshot.</div>
+        </div>
+        <div class="chart-axis" aria-hidden="true"><span>Earlier</span><span>Latest run</span></div>
+        <p class="sr-only" id="pulse-description"></p>
+      </section>
+
+      <section class="warning-panel" id="warning-panel" aria-labelledby="warning-title" hidden>
+        <div class="warning-icon" aria-hidden="true">!</div>
+        <div>
+          <p class="eyebrow">Partial snapshot</p>
+          <h2 id="warning-title">Some repositories could not be collected</h2>
+          <ul id="warning-list"></ul>
+        </div>
+      </section>
+
+      <section class="repositories" aria-labelledby="repositories-title">
+        <div class="section-heading section-heading--repos">
+          <div>
+            <p class="eyebrow">Repository detail</p>
+            <h2 id="repositories-title">Every pipeline, one rhythm</h2>
+          </div>
+          <p id="repository-count">0 repositories</p>
+        </div>
+
+        <div class="repo-table" role="table" aria-label="Repository reliability metrics">
+          <div class="repo-table-head" role="row">
+            <span role="columnheader">Repository</span>
+            <span role="columnheader">Health</span>
+            <span role="columnheader">Runs</span>
+            <span role="columnheader">Duration p50 / p95</span>
+            <span role="columnheader">Queue p50 / p95</span>
+            <span role="columnheader">MTTR</span>
+          </div>
+          <div id="repository-list" role="presentation"></div>
+        </div>
+
+        <div class="empty-panel" id="empty-state" hidden>
+          <span aria-hidden="true">∅</span>
+          <h3>No repositories in this snapshot</h3>
+          <p>Add repositories to <code>PIPE_PULSE_REPOSITORIES</code>, then refresh this page.</p>
+          <button class="button button--quiet" id="empty-retry-button" type="button">Refresh snapshot</button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p><span class="footer-mark" aria-hidden="true"></span>Read-only by design. Pipe Pulse never reruns or modifies workflows.</p>
+        <p id="snapshot-source">Source: —</p>
+      </footer>
+    </div>
+  </main>
+</body>
+</html>
