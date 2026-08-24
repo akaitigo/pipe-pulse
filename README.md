@@ -47,6 +47,20 @@ curl --fail 'http://localhost:8080/api/v1/dashboard?window_days=90'
 
 `demo`のrunは合成fixtureです。実在しないGitHub runへ誤って誘導しないよう、run URLは空であり、画面にも外部リンクを表示しません。
 
+### 日本語UIを画面で確認する
+
+デスクトップでは、合成データであることを示すバナーと、JSTを明記した収集状態を最初の画面で確認できます。
+
+![日本語のfixtureデモをデスクトップ表示したPipe Pulse。合成データのバナーとJST表記の収集状態が見える](docs/assets/demo/dashboard-desktop.jpg)
+
+主要な確認手順は、観測期間を直近90日から30日へ切り替え、失敗があるリポジトリだけに絞り込み、`memory-palace`の証拠を開く流れです。
+
+![fixtureデモで観測期間を90日から30日に切り替え、失敗ありで絞り込み、memory-palaceの証拠を開く日本語UI](docs/assets/demo/dashboard-journey.gif)
+
+モバイルでも、fixtureバナーと収集状態を日本語のまま確認できます。
+
+![390px幅で表示した日本語のfixtureデモ。合成データのバナーと収集状態が縦に並ぶ](docs/assets/demo/dashboard-mobile.jpg)
+
 ## 画面で分かること
 
 | 指標 | 意味 | 判断のしかた |
