@@ -150,7 +150,7 @@ make run
 
 独自のAPI URLとバージョンは、運用者が信頼して設定する値です。トークンを付ける通信は、明示的なループバックのテスト用エンドポイントを除いてHTTPSが必須です。GitHub EnterpriseのAPIとWeb UIが別ホストなら、`PIPE_PULSE_GITHUB_WEB_URL` にWeb UIのHTTPSオリジンを設定してください。
 
-日時は内部とAPIではUTCの時点として保持できますが、日本語UIは `ja-JP` / `Asia/Tokyo` で整形し、`JST`を明示します。タイムゾーンが曖昧な日時やzero timeを表示しません。表記規則は[日本語表記と日時](docs/japanese-writing-guide.md)にまとめています。
+日時は内部とAPIではUTCの時点として保持できますが、日本語UIは `ja-JP` / `Asia/Tokyo` で整形し、`JST`を明示します。タイムゾーンが曖昧な日時やゼロ時刻を表示しません。表記規則は[日本語表記と日時](docs/japanese-writing-guide.md)にまとめています。
 
 ## 開発
 
