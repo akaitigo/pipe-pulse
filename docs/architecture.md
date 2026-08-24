@@ -50,8 +50,11 @@ The collector chooses one source at startup:
   read-only token source.
 
 A repository-level error becomes a warning. Other repositories still
-contribute to the snapshot. The top-level `source` identifies fixture or GitHub
-collection; the API reserves `mixed` for a future explicit fallback mode.
+contribute to the snapshot. Structured collection coverage keeps every
+configured repository visible as complete, partial, or failed; a failed
+repository receives zero-value display metrics without contributing fabricated
+evidence to the overall calculation. The top-level `source` identifies fixture
+or GitHub collection; the API reserves `mixed` for a future explicit fallback mode.
 Authentication headers and tokens must never appear in logs or API errors.
 
 For a rerun, GitHub's repository-wide list response retains the original run's
@@ -82,6 +85,11 @@ The UI receives the calculated response only. It never receives the GitHub
 token and does not call GitHub's API directly. It renders a workflow-run link
 only when its HTTPS origin exactly matches the server-provided, operator-derived
 `run_url_origin` and its path has the expected Actions-run shape.
+
+Collection timestamps distinguish work start and completion from the half-open
+90-day evidence window. Per-repository listed and eligible counts, cap
+truncation, and redacted warnings allow callers to distinguish a healthy empty
+repository from missing evidence. Cached reads retain the original timestamps.
 
 ## Runtime and deployment
 

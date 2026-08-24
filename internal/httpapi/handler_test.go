@@ -49,8 +49,54 @@ func TestDashboardContract(t *testing.T) {
 	if got.Source != "fixture" || got.RunURLOrigin != "https://github.com" || got.Overall.TotalRuns != 1 || len(got.Repositories) != 1 || got.Repositories[0].Runs[0].Status != "success" {
 		t.Fatalf("dashboard = %#v", got)
 	}
-	if got.Repositories[0].MTTRSeconds != nil || len(got.Warnings) != 0 {
-		t.Fatalf("nullable/array contract = MTTR:%v warnings:%#v", got.Repositories[0].MTTRSeconds, got.Warnings)
+	if got.Collection.ConfiguredRepositories != 1 || got.Collection.CompleteRepositories != 1 || got.Collection.PartialRepositories != 0 || got.Collection.FailedRepositories != 0 || got.Collection.MaxRunsPerRepository != 300 {
+		t.Fatalf("collection = %#v", got.Collection)
+	}
+	if !got.Collection.ObservationFrom.Equal(got.Collection.ObservationTo.Add(-domain.ObservationPeriod)) || !got.Collection.StartedAt.Equal(got.Collection.ObservationTo) || !got.Collection.CompletedAt.Equal(got.GeneratedAt) || !got.Collection.CacheExpiresAt.Equal(got.Collection.CompletedAt.Add(time.Minute)) {
+		t.Fatalf("collection times = %#v", got.Collection)
+	}
+	if len(got.RepositoryCollection) != 1 || got.RepositoryCollection[0].Status != dashboard.CollectionStatusComplete || got.RepositoryCollection[0].ListedRuns != 1 || got.RepositoryCollection[0].EligibleRuns != 1 || got.RepositoryCollection[0].LatestCompletedAt == nil || got.RepositoryCollection[0].Warning != nil {
+		t.Fatalf("repository collection = %#v", got.RepositoryCollection)
+	}
+	if got.Repositories[0].MTTRSeconds != nil || got.Repositories == nil || got.RepositoryCollection == nil || got.Warnings == nil || len(got.Warnings) != 0 {
+		t.Fatalf("nullable/array contract = MTTR:%v repository_collection:%#v warnings:%#v", got.Repositories[0].MTTRSeconds, got.RepositoryCollection, got.Warnings)
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw response: %v", err)
+	}
+	for _, key := range []string{"collection", "repository_collection", "repositories", "warnings"} {
+		if _, exists := raw[key]; !exists {
+			t.Errorf("dashboard JSON missing %q", key)
+		}
+	}
+	if !strings.Contains(response.Body.String(), `"warning":null`) || !strings.Contains(response.Body.String(), `"repository_collection":[`) {
+		t.Fatalf("JSON null/array shape = %s", response.Body.String())
+	}
+}
+
+func TestDashboardEmptyCollectionsEncodeAsArrays(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	service := dashboard.NewService(singleRunCollector{}, nil, "fixture", "https://github.com", func() time.Time { return now })
+	handler := NewHandler(service, nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Repositories         []json.RawMessage `json:"repositories"`
+		RepositoryCollection []json.RawMessage `json:"repository_collection"`
+		Warnings             []string          `json:"warnings"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Repositories == nil || payload.RepositoryCollection == nil || payload.Warnings == nil {
+		t.Fatalf("nil JSON arrays in %s", response.Body.String())
 	}
 }
 
@@ -98,12 +144,14 @@ type singleRunCollector struct {
 	run domain.WorkflowRun
 }
 
-func (collector singleRunCollector) ListWorkflowRuns(ctx context.Context, _ string) ([]domain.WorkflowRun, error) {
+func (collector singleRunCollector) ListWorkflowRuns(ctx context.Context, _ string, _ domain.ObservationWindow) (domain.CollectionResult, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return domain.CollectionResult{Runs: []domain.WorkflowRun{}}, err
 	}
-	return []domain.WorkflowRun{collector.run}, nil
+	return domain.CollectionResult{Runs: []domain.WorkflowRun{collector.run}, ListedRuns: 1}, nil
 }
+
+func (collector singleRunCollector) MaxRunsPerRepository() int { return 300 }
 
 func TestJSONDoesNotEscapeOrdinaryURLsUnexpectedly(t *testing.T) {
 	t.Parallel()

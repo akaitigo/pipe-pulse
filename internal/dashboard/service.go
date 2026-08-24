@@ -17,9 +17,12 @@ const (
 	snapshotCacheTTL = time.Minute
 )
 
-// Collector is implemented by GitHub and fixture data sources.
+// Collector is implemented by GitHub and fixture data sources. A single
+// observation window is passed to every repository so serial collection cannot
+// move the coverage boundary.
 type Collector interface {
-	ListWorkflowRuns(context.Context, string) ([]domain.WorkflowRun, error)
+	ListWorkflowRuns(context.Context, string, domain.ObservationWindow) (domain.CollectionResult, error)
+	MaxRunsPerRepository() int
 }
 
 // Service collects repositories serially. Serial collection intentionally limits
@@ -57,55 +60,115 @@ func (service *Service) Snapshot(ctx context.Context) Snapshot {
 	// requests reuse the one-minute snapshot.
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	now := service.now().UTC()
+	rawStartedAt := service.now()
 	if service.cached != nil {
-		age := now.Sub(service.cachedAt)
+		// Keep raw clock values internally so production time.Time monotonic data
+		// participates in Sub. A negative age from a wall-clock-only test clock is
+		// a cache miss instead of pinning stale data until the clock catches up.
+		age := rawStartedAt.Sub(service.cachedAt)
 		if age >= 0 && age < snapshotCacheTTL {
 			return cloneSnapshot(*service.cached)
 		}
 	}
+	startedAt := rawStartedAt.UTC()
 
 	snapshot := Snapshot{
-		GeneratedAt:  now,
-		Source:       service.source,
-		RunURLOrigin: service.runURLOrigin,
-		Repositories: make([]RepositorySnapshot, 0, len(service.repositories)),
-		Warnings:     make([]string, 0),
+		Source:               service.source,
+		RunURLOrigin:         service.runURLOrigin,
+		Repositories:         make([]RepositorySnapshot, 0, len(service.repositories)),
+		RepositoryCollection: make([]RepositoryCollectionSnapshot, 0, len(service.repositories)),
+		Warnings:             make([]string, 0),
+		Collection: CollectionSnapshot{
+			StartedAt:              startedAt,
+			ObservationFrom:        domain.PreviousObservationWindow(startedAt).From,
+			ObservationTo:          startedAt,
+			ConfiguredRepositories: len(service.repositories),
+			MaxRunsPerRepository:   max(service.collector.MaxRunsPerRepository(), 0),
+		},
 	}
+	window := domain.ObservationWindow{From: snapshot.Collection.ObservationFrom, To: snapshot.Collection.ObservationTo}
 	allRuns := make([]domain.WorkflowRun, 0)
 	for _, repository := range service.repositories {
-		runs, err := service.collector.ListWorkflowRuns(ctx, repository)
-		if err != nil {
-			snapshot.Warnings = append(snapshot.Warnings, fmt.Sprintf("%s: %v", repository, err))
-			// A collector may return bounded partial evidence together with a
-			// warning. Only a failed collection with no evidence is omitted; a
-			// successful empty repository remains visible with zero metrics.
-			if len(runs) == 0 {
-				continue
-			}
+		result, err := service.collector.ListWorkflowRuns(ctx, repository, window)
+		result.Runs = nonNilRuns(result.Runs)
+		coverage := repositoryCoverage(repository, result, err)
+		snapshot.RepositoryCollection = append(snapshot.RepositoryCollection, coverage)
+		switch coverage.Status {
+		case CollectionStatusComplete:
+			snapshot.Collection.CompleteRepositories++
+		case CollectionStatusPartial:
+			snapshot.Collection.PartialRepositories++
+		case CollectionStatusFailed:
+			snapshot.Collection.FailedRepositories++
 		}
-		allRuns = append(allRuns, runs...)
-		snapshot.Repositories = append(snapshot.Repositories, repositorySnapshot(repository, runs))
+		if coverage.Warning != nil {
+			snapshot.Warnings = append(snapshot.Warnings, repository+": "+*coverage.Warning)
+		}
+		allRuns = append(allRuns, result.Runs...)
+		// Failed repositories remain visible as zero snapshots. This preserves
+		// configured-repository identity without polluting overall metrics.
+		snapshot.Repositories = append(snapshot.Repositories, repositorySnapshot(repository, result.Runs))
 	}
 	snapshot.Overall = overallSnapshot(metrics.Calculate(allRuns))
+	rawCompletedAt := service.now()
+	completedAt := rawCompletedAt.UTC()
+	if completedAt.Before(startedAt) {
+		completedAt = startedAt
+	}
+	snapshot.GeneratedAt = completedAt
+	snapshot.Collection.CompletedAt = completedAt
+	snapshot.Collection.CacheExpiresAt = completedAt.Add(snapshotCacheTTL)
 	if ctx.Err() == nil {
 		cached := cloneSnapshot(snapshot)
 		service.cached = &cached
-		// Start the TTL after collection so a slow first GitHub refresh still gets
-		// a full minute of reuse once its response is ready.
-		service.cachedAt = service.now().UTC()
+		service.cachedAt = rawCompletedAt
 	}
 	return cloneSnapshot(snapshot)
 }
 
 // Snapshot is the response body for GET /api/v1/dashboard.
 type Snapshot struct {
-	GeneratedAt  time.Time            `json:"generated_at"`
-	Source       string               `json:"source"`
-	RunURLOrigin string               `json:"run_url_origin"`
-	Overall      OverallSnapshot      `json:"overall"`
-	Repositories []RepositorySnapshot `json:"repositories"`
-	Warnings     []string             `json:"warnings"`
+	GeneratedAt          time.Time                      `json:"generated_at"`
+	Source               string                         `json:"source"`
+	RunURLOrigin         string                         `json:"run_url_origin"`
+	Collection           CollectionSnapshot             `json:"collection"`
+	RepositoryCollection []RepositoryCollectionSnapshot `json:"repository_collection"`
+	Overall              OverallSnapshot                `json:"overall"`
+	Repositories         []RepositorySnapshot           `json:"repositories"`
+	Warnings             []string                       `json:"warnings"`
+}
+
+// CollectionSnapshot describes how much of the configured source was observed
+// for this immutable response.
+type CollectionSnapshot struct {
+	StartedAt              time.Time `json:"started_at"`
+	CompletedAt            time.Time `json:"completed_at"`
+	ObservationFrom        time.Time `json:"observation_from"`
+	ObservationTo          time.Time `json:"observation_to"`
+	ConfiguredRepositories int       `json:"configured_repositories"`
+	CompleteRepositories   int       `json:"complete_repositories"`
+	PartialRepositories    int       `json:"partial_repositories"`
+	FailedRepositories     int       `json:"failed_repositories"`
+	MaxRunsPerRepository   int       `json:"max_runs_per_repository"`
+	CacheExpiresAt         time.Time `json:"cache_expires_at"`
+}
+
+type CollectionStatus string
+
+const (
+	CollectionStatusComplete CollectionStatus = "complete"
+	CollectionStatusPartial  CollectionStatus = "partial"
+	CollectionStatusFailed   CollectionStatus = "failed"
+)
+
+type RepositoryCollectionSnapshot struct {
+	FullName          string           `json:"full_name"`
+	Status            CollectionStatus `json:"status"`
+	ListedRuns        int              `json:"listed_runs"`
+	EligibleRuns      int              `json:"eligible_runs"`
+	Truncated         bool             `json:"truncated"`
+	LatestCompletedAt *time.Time       `json:"latest_completed_at"`
+	Warning           *string          `json:"warning"`
 }
 
 type OverallSnapshot struct {
@@ -189,6 +252,62 @@ func repositorySnapshot(repository string, runs []domain.WorkflowRun) Repository
 	}
 }
 
+func repositoryCoverage(repository string, result domain.CollectionResult, collectionErr error) RepositoryCollectionSnapshot {
+	coverage := RepositoryCollectionSnapshot{
+		FullName:     repository,
+		Status:       CollectionStatusComplete,
+		ListedRuns:   max(result.ListedRuns, 0),
+		EligibleRuns: eligibleRunCount(result.Runs),
+		Truncated:    result.Truncated,
+	}
+	for _, run := range result.Runs {
+		if run.Status != domain.StatusCompleted || run.CompletedAt.IsZero() {
+			continue
+		}
+		completedAt := run.CompletedAt.UTC()
+		if coverage.LatestCompletedAt == nil || completedAt.After(*coverage.LatestCompletedAt) {
+			coverage.LatestCompletedAt = timePointer(completedAt)
+		}
+	}
+	if collectionErr != nil {
+		warning := collectionErr.Error()
+		coverage.Warning = &warning
+		if len(result.Runs) == 0 {
+			coverage.Status = CollectionStatusFailed
+		} else {
+			coverage.Status = CollectionStatusPartial
+		}
+		return coverage
+	}
+	if result.Truncated {
+		warning := fmt.Sprintf("collection reached the %d-run repository limit", coverage.ListedRuns)
+		coverage.Warning = &warning
+		coverage.Status = CollectionStatusPartial
+	}
+	return coverage
+}
+
+func eligibleRunCount(runs []domain.WorkflowRun) int {
+	count := 0
+	for _, run := range runs {
+		if run.Eligible() {
+			count++
+		}
+	}
+	return count
+}
+
+func nonNilRuns(runs []domain.WorkflowRun) []domain.WorkflowRun {
+	if runs == nil {
+		return []domain.WorkflowRun{}
+	}
+	return runs
+}
+
+func timePointer(value time.Time) *time.Time {
+	return &value
+}
+
 func overallSnapshot(summary metrics.Summary) OverallSnapshot {
 	return OverallSnapshot{
 		Score:           summary.Score,
@@ -201,6 +320,18 @@ func overallSnapshot(summary metrics.Summary) OverallSnapshot {
 func cloneSnapshot(source Snapshot) Snapshot {
 	clone := source
 	clone.Warnings = slices.Clone(source.Warnings)
+	clone.RepositoryCollection = make([]RepositoryCollectionSnapshot, len(source.RepositoryCollection))
+	for index, repository := range source.RepositoryCollection {
+		clone.RepositoryCollection[index] = repository
+		if repository.LatestCompletedAt != nil {
+			latest := *repository.LatestCompletedAt
+			clone.RepositoryCollection[index].LatestCompletedAt = &latest
+		}
+		if repository.Warning != nil {
+			warning := *repository.Warning
+			clone.RepositoryCollection[index].Warning = &warning
+		}
+	}
 	clone.Repositories = make([]RepositorySnapshot, len(source.Repositories))
 	for index, repository := range source.Repositories {
 		clone.Repositories[index] = repository

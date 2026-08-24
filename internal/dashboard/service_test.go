@@ -30,7 +30,7 @@ func TestSnapshotKeepsSuccessfulRepositoriesOnPartialFailure(t *testing.T) {
 	if !got.GeneratedAt.Equal(now) || got.Source != "github" || got.RunURLOrigin != "https://github.com" {
 		t.Fatalf("metadata = %v/%q/%q", got.GeneratedAt, got.Source, got.RunURLOrigin)
 	}
-	if len(got.Repositories) != 1 || got.Repositories[0].FullName != "owner/good" {
+	if len(got.Repositories) != 2 || got.Repositories[0].FullName != "owner/good" || got.Repositories[1].FullName != "owner/bad" || got.Repositories[1].TotalRuns != 0 {
 		t.Fatalf("repositories = %#v", got.Repositories)
 	}
 	if got.Overall.TotalRuns != 2 || got.Repositories[0].TotalRuns != 2 {
@@ -38,6 +38,12 @@ func TestSnapshotKeepsSuccessfulRepositoriesOnPartialFailure(t *testing.T) {
 	}
 	if len(got.Warnings) != 1 || got.Warnings[0] != "owner/bad: rate limited" {
 		t.Fatalf("warnings = %#v", got.Warnings)
+	}
+	if got.Collection.ConfiguredRepositories != 2 || got.Collection.CompleteRepositories != 1 || got.Collection.PartialRepositories != 0 || got.Collection.FailedRepositories != 1 || got.Collection.MaxRunsPerRepository != 300 {
+		t.Fatalf("collection = %#v", got.Collection)
+	}
+	if len(got.RepositoryCollection) != 2 || got.RepositoryCollection[0].Status != CollectionStatusComplete || got.RepositoryCollection[1].Status != CollectionStatusFailed || got.RepositoryCollection[1].Warning == nil {
+		t.Fatalf("repository collection = %#v", got.RepositoryCollection)
 	}
 	wantCalls := []string{"owner/good", "owner/bad"}
 	if fmt.Sprint(collector.calls) != fmt.Sprint(wantCalls) {
@@ -63,6 +69,9 @@ func TestSnapshotIncludesPartialRunsTogetherWithWarning(t *testing.T) {
 	if len(got.Warnings) != 1 || got.Warnings[0] != "owner/partial: attempt request limit reached" {
 		t.Fatalf("warnings = %#v", got.Warnings)
 	}
+	if got.Collection.PartialRepositories != 1 || got.RepositoryCollection[0].Status != CollectionStatusPartial || got.RepositoryCollection[0].ListedRuns != 1 || got.RepositoryCollection[0].EligibleRuns != 1 {
+		t.Fatalf("partial collection = %#v / %#v", got.Collection, got.RepositoryCollection)
+	}
 }
 
 func TestSnapshotIncludesSuccessfullyCollectedEmptyRepository(t *testing.T) {
@@ -81,6 +90,83 @@ func TestSnapshotIncludesSuccessfullyCollectedEmptyRepository(t *testing.T) {
 	}
 	if got.Overall.TotalRuns != 0 || len(got.Warnings) != 0 {
 		t.Fatalf("overall/warnings = %#v/%#v", got.Overall, got.Warnings)
+	}
+	if got.RepositoryCollection[0].Status != CollectionStatusComplete || got.RepositoryCollection[0].ListedRuns != 0 || got.RepositoryCollection[0].EligibleRuns != 0 || got.RepositoryCollection[0].LatestCompletedAt != nil || got.RepositoryCollection[0].Warning != nil {
+		t.Fatalf("empty repository collection = %#v", got.RepositoryCollection[0])
+	}
+}
+
+func TestSnapshotMarksTruncatedRepositoryPartial(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	run := dashboardRun("owner/truncated", 1, domain.ConclusionSuccess, now.Add(-time.Minute))
+	collector := &stubCollector{results: map[string]domain.CollectionResult{
+		"owner/truncated": {Runs: []domain.WorkflowRun{run}, ListedRuns: 300, Truncated: true},
+	}}
+	service := NewService(collector, []string{"owner/truncated"}, "github", "https://github.com", func() time.Time { return now })
+
+	got := service.Snapshot(context.Background())
+	coverage := got.RepositoryCollection[0]
+	if coverage.Status != CollectionStatusPartial || !coverage.Truncated || coverage.ListedRuns != 300 || coverage.Warning == nil {
+		t.Fatalf("coverage = %#v", coverage)
+	}
+	if got.Collection.PartialRepositories != 1 || got.Collection.CompleteRepositories != 0 || got.Overall.TotalRuns != 1 {
+		t.Fatalf("snapshot = %#v", got)
+	}
+}
+
+func TestRepositoryCoverageSeparatesListedEligibleAndLatestCompleted(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	success := dashboardRun("owner/repo", 1, domain.ConclusionSuccess, base.Add(-time.Minute))
+	neutral := dashboardRun("owner/repo", 2, domain.ConclusionNeutral, base)
+	inProgress := dashboardRun("owner/repo", 3, domain.ConclusionSuccess, base.Add(time.Minute))
+	inProgress.Status = "in_progress"
+	coverage := repositoryCoverage("owner/repo", domain.CollectionResult{
+		Runs:       []domain.WorkflowRun{success, neutral, inProgress},
+		ListedRuns: 2,
+	}, nil)
+	if coverage.ListedRuns != 2 || coverage.EligibleRuns != 1 || coverage.LatestCompletedAt == nil || !coverage.LatestCompletedAt.Equal(neutral.CompletedAt) || coverage.Warning != nil || coverage.Status != CollectionStatusComplete {
+		t.Fatalf("coverage = %#v", coverage)
+	}
+}
+
+func TestSnapshotCollectionTimesAndObservationWindow(t *testing.T) {
+	t.Parallel()
+
+	started := time.Date(2026, 8, 24, 10, 0, 0, 0, time.FixedZone("JST", 9*60*60))
+	completed := started.Add(12 * time.Second)
+	clock := &sequenceClock{values: []time.Time{started, completed}}
+	collector := &stubCollector{
+		results: map[string]domain.CollectionResult{
+			"owner/one": {ListedRuns: 2},
+			"owner/two": {ListedRuns: 3},
+		},
+		maxRuns: 123,
+	}
+	service := NewService(collector, []string{"owner/one", "owner/two"}, "github", "https://github.com", clock.Now)
+
+	got := service.Snapshot(context.Background())
+	wantStarted := started.UTC()
+	if !got.Collection.StartedAt.Equal(wantStarted) || got.Collection.StartedAt.Location() != time.UTC {
+		t.Fatalf("StartedAt = %v", got.Collection.StartedAt)
+	}
+	if !got.Collection.CompletedAt.Equal(completed.UTC()) || !got.GeneratedAt.Equal(completed.UTC()) {
+		t.Fatalf("completed/generated = %v/%v", got.Collection.CompletedAt, got.GeneratedAt)
+	}
+	if !got.Collection.ObservationTo.Equal(wantStarted) || !got.Collection.ObservationFrom.Equal(wantStarted.Add(-domain.ObservationPeriod)) {
+		t.Fatalf("observation = %v..%v", got.Collection.ObservationFrom, got.Collection.ObservationTo)
+	}
+	if !got.Collection.CacheExpiresAt.Equal(completed.UTC().Add(snapshotCacheTTL)) || got.Collection.MaxRunsPerRepository != 123 {
+		t.Fatalf("cache/max = %v/%d", got.Collection.CacheExpiresAt, got.Collection.MaxRunsPerRepository)
+	}
+	if service.cachedAt != completed || service.cachedAt == completed.UTC() {
+		t.Fatalf("cachedAt = %#v, want unmodified raw completion %#v", service.cachedAt, completed)
+	}
+	if len(collector.windows) != 2 || collector.windows[0] != collector.windows[1] || collector.windows[0].To != got.Collection.ObservationTo || collector.windows[0].From != got.Collection.ObservationFrom {
+		t.Fatalf("collector windows = %#v", collector.windows)
 	}
 }
 
@@ -112,7 +198,7 @@ func TestSnapshotReturnsNonNilEmptyArrays(t *testing.T) {
 	t.Parallel()
 	service := NewService(&stubCollector{}, nil, "fixture", "https://github.com", func() time.Time { return time.Time{} })
 	got := service.Snapshot(context.Background())
-	if got.Repositories == nil || got.Warnings == nil {
+	if got.Repositories == nil || got.RepositoryCollection == nil || got.Warnings == nil {
 		t.Fatalf("empty slices must encode as arrays: %#v", got)
 	}
 }
@@ -193,10 +279,72 @@ func TestSnapshotRefreshesAfterCacheTTL(t *testing.T) {
 	}
 }
 
+func TestSnapshotCacheKeepsTimesAndDeepCopiesCoverage(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 0, 0, 0, 0, time.UTC)
+	now := base
+	run := dashboardRun("owner/repo", 1, domain.ConclusionSuccess, base.Add(-time.Minute))
+	collector := &stubCollector{
+		results: map[string]domain.CollectionResult{"owner/repo": {Runs: []domain.WorkflowRun{run}, ListedRuns: 1}},
+		errors:  map[string]error{"owner/repo": errors.New("partial evidence")},
+	}
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time { return now })
+
+	first := service.Snapshot(context.Background())
+	wantStarted := first.Collection.StartedAt
+	wantCompleted := first.Collection.CompletedAt
+	wantExpiry := first.Collection.CacheExpiresAt
+	first.RepositoryCollection[0].LatestCompletedAt = timePointer(time.Time{})
+	*first.RepositoryCollection[0].Warning = "mutated warning"
+	first.Warnings[0] = "mutated top-level warning"
+	first.Repositories[0].Runs[0].Status = "mutated"
+	now = base.Add(30 * time.Second)
+	second := service.Snapshot(context.Background())
+	if len(collector.calls) != 1 {
+		t.Fatalf("collector calls = %d, want 1", len(collector.calls))
+	}
+	if second.Collection.StartedAt != wantStarted || second.Collection.CompletedAt != wantCompleted || second.Collection.CacheExpiresAt != wantExpiry {
+		t.Fatalf("cached times changed: %#v", second.Collection)
+	}
+	if second.RepositoryCollection[0].LatestCompletedAt == nil || second.RepositoryCollection[0].LatestCompletedAt.IsZero() || second.RepositoryCollection[0].Warning == nil || *second.RepositoryCollection[0].Warning != "partial evidence" || second.Warnings[0] != "owner/repo: partial evidence" || second.Repositories[0].Runs[0].Status != domain.ConclusionSuccess {
+		t.Fatalf("cached snapshot was mutated: %#v", second)
+	}
+}
+
+func TestSnapshotTreatsBackwardClockAsCacheMiss(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	clock := &sequenceClock{values: []time.Time{base, base.Add(-time.Minute), base.Add(-2 * time.Minute)}}
+	collector := &stubCollector{runs: map[string][]domain.WorkflowRun{
+		"owner/repo": {dashboardRun("owner/repo", 1, domain.ConclusionSuccess, base.Add(-time.Hour))},
+	}}
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", clock.Now)
+
+	first := service.Snapshot(context.Background())
+	second := service.Snapshot(context.Background())
+	if len(collector.calls) != 2 {
+		t.Fatalf("clock skew caused %d collections, want 2", len(collector.calls))
+	}
+	if first.Collection.CompletedAt != base || first.Collection.CacheExpiresAt != base.Add(snapshotCacheTTL) {
+		t.Fatalf("clamped completion = %#v", first.Collection)
+	}
+	if second.Collection.StartedAt != base.Add(-2*time.Minute) || second.Collection.CompletedAt != base.Add(-2*time.Minute) || second.GeneratedAt != base.Add(-2*time.Minute) {
+		t.Fatalf("refreshed collection = %#v / generated %v", second.Collection, second.GeneratedAt)
+	}
+	if second.Collection == first.Collection {
+		t.Fatal("negative cache age reused the old collection")
+	}
+}
+
 type stubCollector struct {
-	runs   map[string][]domain.WorkflowRun
-	errors map[string]error
-	calls  []string
+	runs    map[string][]domain.WorkflowRun
+	results map[string]domain.CollectionResult
+	errors  map[string]error
+	calls   []string
+	windows []domain.ObservationWindow
+	maxRuns int
 }
 
 type countingCollector struct {
@@ -204,22 +352,50 @@ type countingCollector struct {
 	run   domain.WorkflowRun
 }
 
-func (collector *countingCollector) ListWorkflowRuns(ctx context.Context, _ string) ([]domain.WorkflowRun, error) {
+func (collector *countingCollector) ListWorkflowRuns(ctx context.Context, _ string, _ domain.ObservationWindow) (domain.CollectionResult, error) {
 	collector.calls.Add(1)
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return domain.CollectionResult{}, ctx.Err()
 	case <-time.After(20 * time.Millisecond):
-		return []domain.WorkflowRun{collector.run}, nil
+		return domain.CollectionResult{Runs: []domain.WorkflowRun{collector.run}, ListedRuns: 1}, nil
 	}
 }
 
-func (collector *stubCollector) ListWorkflowRuns(_ context.Context, repository string) ([]domain.WorkflowRun, error) {
+func (collector *countingCollector) MaxRunsPerRepository() int { return 300 }
+
+func (collector *stubCollector) ListWorkflowRuns(_ context.Context, repository string, window domain.ObservationWindow) (domain.CollectionResult, error) {
 	collector.calls = append(collector.calls, repository)
-	if err := collector.errors[repository]; err != nil {
-		return collector.runs[repository], err
+	collector.windows = append(collector.windows, window)
+	result := domain.CollectionResult{Runs: collector.runs[repository], ListedRuns: len(collector.runs[repository])}
+	if configured, exists := collector.results[repository]; exists {
+		result = configured
 	}
-	return collector.runs[repository], nil
+	if err := collector.errors[repository]; err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (collector *stubCollector) MaxRunsPerRepository() int {
+	if collector.maxRuns > 0 {
+		return collector.maxRuns
+	}
+	return 300
+}
+
+type sequenceClock struct {
+	values []time.Time
+	index  int
+}
+
+func (clock *sequenceClock) Now() time.Time {
+	if clock.index >= len(clock.values) {
+		return clock.values[len(clock.values)-1]
+	}
+	value := clock.values[clock.index]
+	clock.index++
+	return value
 }
 
 func dashboardRun(repository string, id int64, conclusion string, completed time.Time) domain.WorkflowRun {

@@ -14,9 +14,32 @@ Returns the current reliability snapshot:
 
 ```json
 {
-  "generated_at": "2026-08-24T10:00:00Z",
+  "generated_at": "2026-08-24T10:00:12Z",
   "source": "github",
   "run_url_origin": "https://github.com",
+  "collection": {
+    "started_at": "2026-08-24T10:00:00Z",
+    "completed_at": "2026-08-24T10:00:12Z",
+    "observation_from": "2026-05-26T10:00:00Z",
+    "observation_to": "2026-08-24T10:00:00Z",
+    "configured_repositories": 1,
+    "complete_repositories": 1,
+    "partial_repositories": 0,
+    "failed_repositories": 0,
+    "max_runs_per_repository": 300,
+    "cache_expires_at": "2026-08-24T10:01:12Z"
+  },
+  "repository_collection": [
+    {
+      "full_name": "akaitigo/open-pos",
+      "status": "complete",
+      "listed_runs": 20,
+      "eligible_runs": 20,
+      "truncated": false,
+      "latest_completed_at": "2026-08-24T09:53:10Z",
+      "warning": null
+    }
+  ],
   "overall": {
     "score": 88,
     "total_runs": 42,
@@ -59,6 +82,29 @@ Returns the current reliability snapshot:
 - Durations are non-negative integer seconds.
 - `mttr_seconds` is `null` when no observed failure has a later successful run.
 - `source` is `github`, `fixture`, or `mixed`.
+- `collection.started_at` and `collection.completed_at` delimit the collection
+  work. They are not aliases for evidence freshness or last success.
+- The logical observation window is the half-open UTC interval
+  `[observation_from, observation_to)`. `observation_to` is sampled when the
+  collection starts, so a slow collection does not silently stretch the window.
+- Repository collection status is `complete`, `partial`, or `failed`. A clean
+  response with zero eligible runs is `complete`; an error with accurate
+  evidence is `partial`; an error without evidence is `failed`.
+- Every configured repository appears once in both `repositories` and
+  `repository_collection`, including failed and clean-empty repositories.
+  Failed repositories have zero-value metrics and do not add fabricated runs to
+  `overall`.
+- `listed_runs` counts list-endpoint records before attempt expansion, while
+  `eligible_runs` counts normalized completed attempts that qualify for metrics.
+- `truncated` is true only when a configured list cap was reached while the
+  upstream response indicated that another page remained. It is independent of
+  partial attempt expansion, which is reported by status and warning.
+- `latest_completed_at` is the newest normalized completed attempt, including a
+  neutral conclusion, and is `null` when none was observed. Eligibility remains
+  a separate metric-coverage count. `warning` is `null` for complete collection
+  and a redacted message otherwise.
+- `cache_expires_at` is based on collection completion. Serving a cached
+  snapshot must not advance any collection timestamp.
 - `run_url_origin` is the exact HTTPS origin against which the browser validates
   outbound workflow-run links. A link on any other origin is not rendered.
 - GitHub snapshots provide run URLs when the upstream value passes that policy.

@@ -36,9 +36,10 @@ func TestSelectCollectorDemoNeverConstructsGitHubClient(t *testing.T) {
 	if selection.source != "fixture" || selection.runURLOrigin != "https://github.com" {
 		t.Fatalf("selection = %#v", selection)
 	}
-	runs, err := selection.collector.ListWorkflowRuns(context.Background(), "demo/repository")
-	if err != nil || len(runs) == 0 {
-		t.Fatalf("fixture ListWorkflowRuns() = %d runs, %v", len(runs), err)
+	window := domain.PreviousObservationWindow(fixedNow.Add(time.Minute))
+	result, err := selection.collector.ListWorkflowRuns(context.Background(), "demo/repository", window)
+	if err != nil || len(result.Runs) == 0 {
+		t.Fatalf("fixture ListWorkflowRuns() = %d runs, %v", len(result.Runs), err)
 	}
 }
 
@@ -113,8 +114,12 @@ type fakeGitHubCollector struct {
 	origin string
 }
 
-func (collector *fakeGitHubCollector) ListWorkflowRuns(context.Context, string) ([]domain.WorkflowRun, error) {
-	return nil, nil
+func (collector *fakeGitHubCollector) ListWorkflowRuns(context.Context, string, domain.ObservationWindow) (domain.CollectionResult, error) {
+	return domain.CollectionResult{}, nil
+}
+
+func (collector *fakeGitHubCollector) MaxRunsPerRepository() int {
+	return 300
 }
 
 func (collector *fakeGitHubCollector) RunURLOrigin() string {
