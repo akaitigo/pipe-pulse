@@ -7,12 +7,9 @@ services:
     ports:
       - "127.0.0.1:${PIPE_PULSE_PORT:-8080}:8080"
     environment:
+      PIPE_PULSE_PROFILE: "demo"
+      PIPE_PULSE_CONTAINER: "true"
       PIPE_PULSE_ADDR: ":8080"
-      PIPE_PULSE_REPOSITORIES: "${PIPE_PULSE_REPOSITORIES:-}"
-      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
-      PIPE_PULSE_GITHUB_API_URL: "${PIPE_PULSE_GITHUB_API_URL:-https://api.github.com}"
-      PIPE_PULSE_GITHUB_API_VERSION: "${PIPE_PULSE_GITHUB_API_VERSION:-2026-03-10}"
-      PIPE_PULSE_GITHUB_WEB_URL: "${PIPE_PULSE_GITHUB_WEB_URL:-}"
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777

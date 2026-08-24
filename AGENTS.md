@@ -12,7 +12,8 @@ or modify workflows or repositories.
   correctness.
 - Keep metric calculations deterministic and independently testable.
 - Never log GitHub tokens or request authorization headers.
-- Use fixture data when `GITHUB_TOKEN` is absent so the demo always works.
+- Keep the default `demo` profile fixture-only; credentials must never select a
+  networked profile implicitly.
 - Treat GitHub as the source of truth; local cache files and secrets must be
   ignored.
 - Add tests for success, partial failure, pagination, and retry/flakiness logic.

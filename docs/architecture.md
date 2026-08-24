@@ -41,10 +41,13 @@ snapshot, and serves that snapshot through a JSON API and embedded web UI.
 
 The collector chooses one source at startup:
 
-- Without `GITHUB_TOKEN`, deterministic bundled fixture data keeps the demo
-  available offline. Synthetic fixture runs never claim a real GitHub run URL.
-- With `GITHUB_TOKEN`, the GitHub collector reads Actions run metadata for each
-  configured `owner/repo` value.
+- In the default `demo` profile, deterministic bundled fixture data keeps the
+  dashboard available offline. Synthetic fixture runs never claim a real
+  GitHub run URL. Credential-bearing or GitHub endpoint settings conflict with
+  this profile and fail before startup.
+- In the explicitly selected `personal` profile, the GitHub collector reads
+  Actions run metadata for each configured `owner/repo` value using exactly one
+  read-only token source.
 
 A repository-level error becomes a warning. Other repositories still
 contribute to the snapshot. The top-level `source` identifies fixture or GitHub
@@ -82,16 +85,27 @@ only when its HTTPS origin exactly matches the server-provided, operator-derived
 
 ## Runtime and deployment
 
-The MVP requires no external database or queue. Source data and calculated
-snapshots are process-local and replaceable; GitHub remains the source of
-truth. A short one-minute in-memory cache serializes collection and prevents
-concurrent browser requests from multiplying GitHub API work. The single binary
-listens on `127.0.0.1:8080` by default. The container runs as a non-root user
-with no Linux capabilities and works with a read-only root filesystem.
+The runtime has two closed profiles. `demo` is the default and always uses
+bundled fixtures without credentials, external collection, or persistence.
+`personal` must be selected explicitly and requires an explicit repository
+allowlist, exactly one read-only token source, loopback ingress, and a
+persistent database path. A token's mere presence never selects a profile. See
+[Operating profiles](operating-profiles.md) for the full contract and the
+native-versus-Compose loopback boundary.
 
-The Compose profile and native default both publish only to loopback. A direct
-native process can opt into another `PIPE_PULSE_ADDR`; operators are responsible
-for adding an authenticated reverse proxy when metadata becomes network-visible.
+The transitional implementation still keeps source data and calculated
+snapshots in process memory; GitHub remains the source of truth. A short
+one-minute cache serializes collection and prevents concurrent browser requests
+from multiplying GitHub API work. SQLite persistence and a request-independent
+refresh coordinator are explicitly tracked work and must not be inferred from
+their validated configuration fields. The single binary listens on
+`127.0.0.1:8080` by default. The container runs as a non-root user with no Linux
+capabilities and works with a read-only root filesystem.
+
+The current Compose service is demo-only and publishes only to host loopback.
+A native personal process is restricted to an explicit loopback address. Any
+future network-visible or shared deployment requires a separate authenticated
+ingress design; it is not enabled by a generic address override.
 
 ## Deliberate MVP constraints
 

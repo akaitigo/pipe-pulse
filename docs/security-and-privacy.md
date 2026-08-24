@@ -6,9 +6,11 @@ boundary, but it is not an authenticated multi-user service.
 
 ## Data accessed
 
-Token mode reads only the GitHub Actions workflow-run metadata needed for the
-dashboard, including repository and workflow identity, conclusion, commit
-identity, timestamps, and the GitHub run URL. It does not need:
+The explicitly selected `personal` profile reads only the GitHub Actions
+workflow-run metadata needed for the dashboard, including repository and
+workflow identity, conclusion, commit identity, timestamps, and the GitHub run
+URL. The default `demo` profile always uses local fixtures and makes no GitHub
+request. Neither profile needs:
 
 - Repository source code or file contents
 - Workflow logs or artifacts
@@ -21,15 +23,19 @@ Use a fine-grained token restricted to the smallest set of repositories, with
 
 ## Secret boundary
 
-`GITHUB_TOKEN` is read by the server process. It is attached only to outbound
-requests to the configured GitHub API origin and must not appear in logs,
-errors, metrics, fixtures, responses, browser assets, or screenshots. The
-browser communicates with Pipe Pulse's API and never receives the token.
+Exactly one of `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` is read by the server
+process in the personal profile. A token file must be a bounded, non-empty
+regular file with owner-only permissions. The resolved token is attached only
+to outbound requests to the configured GitHub API origin and must not appear in
+logs, errors, metrics, fixtures, responses, browser assets, persisted data, or
+screenshots. The browser communicates with Pipe Pulse's API and never receives
+the token.
 
-Environment variables are convenient for the MVP, not a complete production
-secret-management strategy. Protect the process environment, local `.env`
-file, container configuration, shell history, and crash reports. Rotate the
-token immediately if exposure is suspected.
+Environment variables are convenient for interactive use but expose the secret
+to more process and shell surfaces. Prefer a permission-restricted token file
+for unattended personal operation. Protect the process environment, local
+`.env` file, container configuration, shell history, token file, backup, and
+crash reports. Rotate the token immediately if exposure is suspected.
 
 `PIPE_PULSE_GITHUB_API_URL` is trusted operator configuration. Pointing it to
 an untrusted server can disclose the token. It must not be controllable by a
@@ -49,10 +55,11 @@ identities, timestamps, reliability statistics, and run URLs can reveal
 confidential engineering activity. The dashboard API exposes this metadata to
 any client that can reach it.
 
-The MVP has no login, authorization policy, or tenant separation. Prefer
-fixture mode for public demonstrations. Native and Docker Compose defaults bind
-to loopback. Put an authenticated TLS reverse proxy in front before explicitly
-binding private-repository token mode to a network interface.
+The application has no login, authorization policy, or tenant separation. Use
+the demo profile for public demonstrations. Native personal mode is restricted
+to loopback, and the demo-only Compose service publishes to host loopback. A
+network-visible or shared personal deployment is unsupported; it requires a
+separate authenticated-ingress threat model rather than an address override.
 
 ## Threats considered in the MVP
 

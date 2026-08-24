@@ -1,4 +1,4 @@
-// Package fixture supplies an offline dashboard demo when no GitHub token exists.
+// Package fixture supplies deterministic offline data for the explicit demo profile.
 package fixture
 
 import (
