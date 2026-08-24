@@ -81,6 +81,18 @@
     return { available: true, p50: Math.max(0, p50Value), p95: Math.max(0, p95Value) };
   }
 
+  function runConclusion(run) {
+    const value = run && (run.conclusion || run.status);
+    return String(value || "unknown").toLowerCase();
+  }
+
+  function runTimestampMilliseconds(run) {
+    const value = run && (run.completed_at || run.started_at || run.created_at);
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.getTime();
+  }
+
   // Keep the link policy directly testable without booting a browser or DOM.
   if (typeof module === "object" && module.exports) {
     module.exports = Object.freeze({
@@ -88,6 +100,8 @@
       healthState: healthState,
       overallHeadline: overallHeadline,
       overallSummary: overallSummary,
+      runConclusion: runConclusion,
+      runTimestampMilliseconds: runTimestampMilliseconds,
       eligibleP95Median: eligibleP95Median,
       timingMetric: timingMetric
     });
@@ -169,6 +183,7 @@
   }
 
   function formatDate(value) {
+    if (!value) return "Unknown time";
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "Unknown time";
     return new Intl.DateTimeFormat(undefined, {
@@ -433,9 +448,9 @@
     }
 
     recent.forEach(function (run) {
-      const failed = String(run.status).toLowerCase() !== "success";
+      const failed = runConclusion(run) !== "success";
       const label = String(run.workflow_name || "Workflow") + ": " + (failed ? "failed" : "passed") +
-        ", " + formatDate(run.started_at) + ", duration " + formatDuration(run.duration_seconds);
+        ", " + formatDate(run.completed_at || run.started_at || run.created_at) + ", duration " + formatDuration(run.duration_seconds);
       const url = safeRunURL(run.url, runURLOrigin);
       const marker = el(url ? "a" : "span", "run-dot" + (failed ? " run-dot--failure" : ""), failed ? "×" : "✓");
       marker.setAttribute("aria-label", label + (url ? ". Open workflow run" : ""));
@@ -455,13 +470,14 @@
     const runs = [];
     repositories.forEach(function (repository) {
       (Array.isArray(repository.runs) ? repository.runs : []).forEach(function (run) {
-        const date = new Date(run.started_at);
+        const timestamp = runTimestampMilliseconds(run);
+        if (timestamp === null) return;
         runs.push({
           name: String(run.workflow_name || "Workflow"),
           repository: String(repository.full_name || "Unknown repository"),
-          status: String(run.status || "unknown").toLowerCase(),
+          status: runConclusion(run),
           duration: Math.max(0, asNumber(run.duration_seconds, 0)),
-          time: Number.isNaN(date.getTime()) ? 0 : date.getTime()
+          time: timestamp
         });
       });
     });

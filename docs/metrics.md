@@ -4,6 +4,18 @@ Pipe Pulse metrics are deterministic transformations of the workflow runs in a
 snapshot. The dashboard does not infer failure causes and does not hide its
 weights. This document is the normative MVP calculation contract.
 
+## One analysis per scope
+
+The dashboard calls `metrics.Analyze` once for the combined snapshot and once
+for each repository. Each call filters and orders one immutable run set, then
+returns the summary, score breakdown, newest eligible attempt, ordered eligible
+evidence, flaky-recovery markers, MTTR, and open failure-episode count together.
+API fields for a scope therefore do not come from independently recalculated
+metric subsets.
+
+`metrics.Calculate` is a compatibility wrapper around `Analyze`. It does not
+define a second calculation path.
+
 ## Run eligibility
 
 A run is eligible only when it is completed and has one of these conclusions:
@@ -68,8 +80,13 @@ retry. GitHub preserves the run ID and increments `run_attempt` when the
 **Re-run jobs** operation is used; Pipe Pulse uses that identity instead of
 guessing from a shared workflow name or commit SHA.
 
-Additional reruns in that group do not increase the count. A success followed
-by a later negative run is not a recovery unless a later success follows it.
+Only the first success that follows an earlier negative in the group is marked
+`is_flaky_recovery: true` in run evidence. Additional reruns in that group do
+not increase the count or receive the marker. Thus a
+failure-success-failure-success sequence contributes and marks only its first
+recovery. A success followed by a later negative attempt has no effect on the
+already-counted group.
+
 The repository's flakiness ratio used by the score is:
 
 ```text
@@ -80,11 +97,19 @@ When `negative_runs` is zero, this ratio is `0`.
 
 ## Mean time to recovery (MTTR)
 
-Runs are grouped by repository, workflow identity, trigger event, and head
-branch, then ordered chronologically. A failure episode starts at the first
-negative eligible run after a success (or at the first observed run) and
-continues through consecutive negative eligible runs. The next success in that
-same workflow/event/branch group closes the episode:
+Runs are grouped by this exact failure-episode key:
+
+```text
+repository
++ (workflow_id when non-zero, otherwise workflow_name)
++ event
++ head_branch
+```
+
+They are then ordered chronologically by completion time, run ID, and attempt.
+A failure episode starts at the first negative eligible run after a success (or
+at the first observed run) and continues through consecutive negative eligible
+runs. The next success for the same key closes the episode:
 
 ```text
 episode_recovery_seconds = successful_run_time - first_negative_run_time
@@ -92,13 +117,23 @@ episode_recovery_seconds = successful_run_time - first_negative_run_time
 
 MTTR is the arithmetic mean of all closed episode recovery values in the
 snapshot. A still-open failure episode is not assigned an invented recovery
-time. `mttr_seconds` is `null` when no observed episode has a later successful
-run.
+time. `open_failure_episodes` is the number of keyed groups that end with such
+an episode. `mttr_seconds` is `null` when no observed episode has a later
+successful run.
 
 The implementation uses run completion timestamps consistently for episode
 ordering and recovery duration. Timestamp ties use a stable run identifier so
 the result is deterministic. A success on an unrelated pull-request branch or
 trigger type never closes another group's failure episode.
+
+## Latest eligible state
+
+`latest_eligible_conclusion` and the repository object's
+`latest_completed_at` describe the same newest eligible attempt. The conclusion
+is nullable when none exists, and the timestamp is nullable when that attempt
+has no normalized completion time. This is a metric diagnostic, not a
+collection-freshness timestamp; the similarly named field under
+`repository_collection` has a broader meaning documented in the API contract.
 
 ## Health score
 
@@ -112,10 +147,24 @@ queue_component   = 10 * (1 - min(p95_queue_seconds / 600, 1))
 score = round(success_component + flaky_component + queue_component)
 ```
 
-If there are no eligible runs, `score` is `0`. The weights make the tradeoff
-explicit: success contributes 70%, recoveries that indicate rerun flakiness
-20%, and p95 queue delay up to ten minutes 10%. A p95 queue of ten minutes or
-more contributes zero queue points.
+The API exposes those inputs as `score_breakdown`:
+
+```text
+success_points = success_component
+flaky_points   = flaky_component
+queue_points   = queue_component
+negative_runs = count of negative eligible runs
+eligible_runs = count of all eligible runs
+```
+
+The three point fields are JSON numbers and are not separately rounded before
+the final score is calculated. The score is the rounded, `0..100`-clamped sum
+of those points. When there are no eligible runs, the score and every numeric
+field in `score_breakdown` are `0`.
+
+The weights make the tradeoff explicit: success contributes 70%, recoveries
+that indicate rerun flakiness 20%, and p95 queue delay up to ten minutes 10%.
+A p95 queue of ten minutes or more contributes zero queue points.
 
 The overall snapshot applies the same formula to the combined eligible runs,
 not an unweighted average of repository scores. This prevents a nearly empty

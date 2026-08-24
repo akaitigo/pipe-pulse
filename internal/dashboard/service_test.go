@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,7 +86,7 @@ func TestSnapshotIncludesSuccessfullyCollectedEmptyRepository(t *testing.T) {
 		t.Fatalf("repositories = %#v, want one empty repository", got.Repositories)
 	}
 	repository := got.Repositories[0]
-	if repository.FullName != "owner/empty" || repository.TotalRuns != 0 || repository.Score != 0 || repository.Runs == nil || len(repository.Runs) != 0 {
+	if repository.FullName != "owner/empty" || repository.TotalRuns != 0 || repository.Score != 0 || repository.ScoreBreakdown != (ScoreBreakdownSnapshot{}) || repository.LatestEligibleConclusion != nil || repository.LatestCompletedAt != nil || repository.OpenFailureEpisodes != 0 || repository.Runs == nil || len(repository.Runs) != 0 {
 		t.Fatalf("empty repository snapshot = %#v", repository)
 	}
 	if got.Overall.TotalRuns != 0 || len(got.Warnings) != 0 {
@@ -130,6 +131,10 @@ func TestRepositoryCoverageSeparatesListedEligibleAndLatestCompleted(t *testing.
 	}, nil)
 	if coverage.ListedRuns != 2 || coverage.EligibleRuns != 1 || coverage.LatestCompletedAt == nil || !coverage.LatestCompletedAt.Equal(neutral.CompletedAt) || coverage.Warning != nil || coverage.Status != CollectionStatusComplete {
 		t.Fatalf("coverage = %#v", coverage)
+	}
+	repository := repositorySnapshot("owner/repo", []domain.WorkflowRun{success, neutral}, "https://github.com")
+	if repository.LatestEligibleConclusion == nil || *repository.LatestEligibleConclusion != domain.ConclusionSuccess || repository.LatestCompletedAt == nil || !repository.LatestCompletedAt.Equal(success.CompletedAt) {
+		t.Fatalf("repository latest eligible = %#v, must remain distinct from coverage latest", repository)
 	}
 }
 
@@ -180,7 +185,7 @@ func TestRepositorySnapshotFiltersSortsAndBoundsRecentRuns(t *testing.T) {
 	skipped := dashboardRun("owner/repo", 99, domain.ConclusionSkipped, base.Add(30*time.Minute))
 	runs = append(runs, skipped)
 
-	got := repositorySnapshot("owner/repo", runs)
+	got := repositorySnapshot("owner/repo", runs, "https://github.com")
 	if got.TotalRuns != 25 || len(got.Runs) != 20 {
 		t.Fatalf("TotalRuns/Runs = %d/%d, want 25/20", got.TotalRuns, len(got.Runs))
 	}
@@ -188,8 +193,166 @@ func TestRepositorySnapshotFiltersSortsAndBoundsRecentRuns(t *testing.T) {
 		t.Fatalf("recent bounds = first:%q last:%q", got.Runs[0].WorkflowName, got.Runs[19].WorkflowName)
 	}
 	for _, run := range got.Runs {
-		if run.Status == domain.ConclusionSkipped {
+		if run.Status != run.Conclusion || run.Status == domain.ConclusionSkipped {
 			t.Fatal("skipped run appeared in recent eligible runs")
+		}
+	}
+	if got.LatestEligibleConclusion == nil || *got.LatestEligibleConclusion != domain.ConclusionSuccess || got.LatestCompletedAt == nil || !got.LatestCompletedAt.Equal(base.Add(24*time.Minute)) || got.ScoreBreakdown.EligibleRuns != 25 {
+		t.Fatalf("latest/breakdown = %#v", got)
+	}
+}
+
+func TestRepositorySnapshotExposesRunEvidenceAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	location := time.FixedZone("JST", 9*60*60)
+	base := time.Date(2026, 8, 24, 18, 0, 0, 0, location)
+	const runID int64 = 9007199254740993
+	const workflowID int64 = 9007199254740995
+	failure := dashboardRun("owner/repo", runID, domain.ConclusionFailure, base.Add(-2*time.Minute))
+	failure.WorkflowID = workflowID
+	failure.WorkflowName = "CI"
+	failure.Attempt = 1
+	failure.HeadSHA = "abcdef1234567890"
+	failure.URL = fmt.Sprintf("https://github.com/owner/repo/actions/runs/%d/attempts/1", runID)
+	success := failure
+	success.Attempt = 2
+	success.Conclusion = domain.ConclusionSuccess
+	success.CreatedAt = base.Add(-90 * time.Second)
+	success.StartedAt = base.Add(-80 * time.Second)
+	success.CompletedAt = base.Add(-time.Minute)
+	success.URL = fmt.Sprintf("https://github.com/owner/repo/actions/runs/%d/attempts/2", runID)
+	missing := dashboardRun("owner/repo", 42, domain.ConclusionFailure, time.Time{})
+	missing.WorkflowID = 7
+	missing.WorkflowName = "Missing timestamps"
+	missing.HeadBranch = "missing"
+	missing.CreatedAt = time.Time{}
+	missing.StartedAt = time.Time{}
+	missing.CompletedAt = time.Time{}
+	missing.URL = ""
+
+	got := repositorySnapshot("owner/repo", []domain.WorkflowRun{missing, success, failure}, "https://github.com")
+	if got.LatestEligibleConclusion == nil || *got.LatestEligibleConclusion != domain.ConclusionSuccess || got.LatestCompletedAt == nil || !got.LatestCompletedAt.Equal(success.CompletedAt) || got.LatestCompletedAt.Location() != time.UTC {
+		t.Fatalf("latest eligible = conclusion:%v completed:%v", got.LatestEligibleConclusion, got.LatestCompletedAt)
+	}
+	if got.OpenFailureEpisodes != 1 || got.ScoreBreakdown.EligibleRuns != 3 || got.ScoreBreakdown.NegativeRuns != 2 || got.FlakyRecoveries != 1 {
+		t.Fatalf("diagnostics = %#v", got)
+	}
+	if len(got.Runs) != 3 {
+		t.Fatalf("runs = %#v", got.Runs)
+	}
+	recovery := got.Runs[0]
+	if recovery.RunID != "9007199254740993" || recovery.WorkflowID != "9007199254740995" || recovery.Attempt != 2 || recovery.WorkflowName != "CI" || recovery.Conclusion != domain.ConclusionSuccess || recovery.Status != recovery.Conclusion || recovery.Event != "push" || recovery.HeadBranch != "main" || recovery.HeadSHA != "abcdef1" || !recovery.IsFlakyRecovery {
+		t.Fatalf("recovery evidence = %#v", recovery)
+	}
+	if recovery.CreatedAt == nil || recovery.StartedAt == nil || recovery.CompletedAt == nil || recovery.CreatedAt.Location() != time.UTC || recovery.StartedAt.Location() != time.UTC || recovery.CompletedAt.Location() != time.UTC || recovery.QueueSeconds != 10 || recovery.DurationSeconds != 20 || recovery.URL != success.URL {
+		t.Fatalf("recovery timing/link = %#v", recovery)
+	}
+	missingEvidence := got.Runs[2]
+	if missingEvidence.RunID != "42" || missingEvidence.CreatedAt != nil || missingEvidence.StartedAt != nil || missingEvidence.CompletedAt != nil || missingEvidence.QueueSeconds != 0 || missingEvidence.DurationSeconds != 0 || missingEvidence.URL != "" {
+		t.Fatalf("missing timestamp evidence = %#v", missingEvidence)
+	}
+}
+
+func TestRepositorySnapshotOrderingIsInputInvariant(t *testing.T) {
+	t.Parallel()
+	completed := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	lowerID := dashboardRun("owner/repo", 10, domain.ConclusionSuccess, completed)
+	higherID := dashboardRun("owner/repo", 11, domain.ConclusionFailure, completed)
+	higherAttempt := dashboardRun("owner/repo", 11, domain.ConclusionSuccess, completed)
+	higherAttempt.Attempt = 2
+	higherAttempt.URL = "https://github.com/owner/repo/actions/runs/11/attempts/2"
+	primaryTieA := higherAttempt
+	primaryTieA.WorkflowID = 2
+	primaryTieA.WorkflowName = "Z"
+	primaryTieB := higherAttempt
+	primaryTieB.WorkflowID = 1
+	primaryTieB.WorkflowName = "A"
+
+	runs := []domain.WorkflowRun{lowerID, higherID, primaryTieB, primaryTieA}
+	first := repositorySnapshot("owner/repo", runs, "https://github.com")
+	slices := []domain.WorkflowRun{primaryTieA, primaryTieB, higherID, lowerID}
+	second := repositorySnapshot("owner/repo", slices, "https://github.com")
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("snapshot changed with input order:\nfirst=%#v\nsecond=%#v", first, second)
+	}
+	wantOrder := []string{"2", "1", "1", "1"}
+	gotOrder := make([]string, len(first.Runs))
+	for index, run := range first.Runs {
+		gotOrder[index] = run.WorkflowID
+	}
+	if !reflect.DeepEqual(gotOrder, wantOrder) || first.Runs[0].RunID != "11" || first.Runs[0].Attempt != 2 || first.Runs[2].RunID != "11" || first.Runs[2].Attempt != 1 || first.Runs[3].RunID != "10" {
+		t.Fatalf("tie order = %#v", first.Runs)
+	}
+}
+
+func TestSafeRunURLPolicy(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	run := dashboardRun("owner/repo", 123, domain.ConclusionSuccess, base)
+	valid := []struct {
+		url     string
+		origin  string
+		attempt int
+	}{
+		{url: "https://github.com/owner/repo/actions/runs/123", origin: "https://github.com", attempt: 1},
+		{url: "https://github.com/owner/repo/actions/runs/123/attempts/1", origin: "https://github.com/", attempt: 1},
+		{url: "https://GITHUB.com:443/OWNER/REPO/actions/runs/123/attempts/2", origin: "https://github.com", attempt: 2},
+	}
+	for _, test := range valid {
+		testRun := run
+		testRun.Attempt = test.attempt
+		testRun.URL = test.url
+		if got := safeRunURL(testRun, "owner/repo", test.origin); got != test.url {
+			t.Errorf("safeRunURL(%q, %q) = %q", test.url, test.origin, got)
+		}
+	}
+
+	unsafeURLs := []string{
+		"http://github.com/owner/repo/actions/runs/123",
+		"https://evil.example/owner/repo/actions/runs/123",
+		"https://user@github.com/owner/repo/actions/runs/123",
+		"https://github.com/owner/repo/actions/runs/123?token=x",
+		"https://github.com/owner/repo/actions/runs/123?",
+		"https://github.com/owner/repo/actions/runs/123#fragment",
+		"https://github.com/owner/repo/actions/runs/123#",
+		"https://github.com/owner%2Frepo/actions/runs/123",
+		"https://github.com/owner/other/actions/runs/123",
+		"https://github.com/owner/repo/actions/runs/999",
+		"https://github.com/owner/repo/actions/runs/123/extra",
+	}
+	for _, value := range unsafeURLs {
+		testRun := run
+		testRun.URL = value
+		if got := safeRunURL(testRun, "owner/repo", "https://github.com"); got != "" {
+			t.Errorf("unsafe URL %q passed as %q", value, got)
+		}
+	}
+	rerun := run
+	rerun.Attempt = 2
+	for _, value := range []string{
+		"https://github.com/owner/repo/actions/runs/123",
+		"https://github.com/owner/repo/actions/runs/123/attempts/1",
+	} {
+		rerun.URL = value
+		if got := safeRunURL(rerun, "owner/repo", "https://github.com"); got != "" {
+			t.Errorf("rerun URL %q passed as %q", value, got)
+		}
+	}
+
+	run.URL = "https://github.com/owner/repo/actions/runs/123"
+	for _, origin := range []string{
+		"http://github.com",
+		"https://github.com?",
+		"https://github.com?x=1",
+		"https://github.com#",
+		"https://github.com/path",
+		"https://user@github.com",
+		"https://github.com:0",
+		"https://github.com:65536",
+		"https://github.com:https",
+	} {
+		if got := safeRunURL(run, "owner/repo", origin); got != "" {
+			t.Errorf("unsafe origin %q passed URL as %q", origin, got)
 		}
 	}
 }
@@ -299,6 +462,11 @@ func TestSnapshotCacheKeepsTimesAndDeepCopiesCoverage(t *testing.T) {
 	*first.RepositoryCollection[0].Warning = "mutated warning"
 	first.Warnings[0] = "mutated top-level warning"
 	first.Repositories[0].Runs[0].Status = "mutated"
+	*first.Repositories[0].LatestEligibleConclusion = "mutated"
+	first.Repositories[0].LatestCompletedAt = timePointer(time.Time{})
+	first.Repositories[0].Runs[0].CreatedAt = timePointer(time.Time{})
+	first.Repositories[0].Runs[0].StartedAt = timePointer(time.Time{})
+	first.Repositories[0].Runs[0].CompletedAt = timePointer(time.Time{})
 	now = base.Add(30 * time.Second)
 	second := service.Snapshot(context.Background())
 	if len(collector.calls) != 1 {
@@ -307,7 +475,7 @@ func TestSnapshotCacheKeepsTimesAndDeepCopiesCoverage(t *testing.T) {
 	if second.Collection.StartedAt != wantStarted || second.Collection.CompletedAt != wantCompleted || second.Collection.CacheExpiresAt != wantExpiry {
 		t.Fatalf("cached times changed: %#v", second.Collection)
 	}
-	if second.RepositoryCollection[0].LatestCompletedAt == nil || second.RepositoryCollection[0].LatestCompletedAt.IsZero() || second.RepositoryCollection[0].Warning == nil || *second.RepositoryCollection[0].Warning != "partial evidence" || second.Warnings[0] != "owner/repo: partial evidence" || second.Repositories[0].Runs[0].Status != domain.ConclusionSuccess {
+	if second.RepositoryCollection[0].LatestCompletedAt == nil || second.RepositoryCollection[0].LatestCompletedAt.IsZero() || second.RepositoryCollection[0].Warning == nil || *second.RepositoryCollection[0].Warning != "partial evidence" || second.Warnings[0] != "owner/repo: partial evidence" || second.Repositories[0].Runs[0].Status != domain.ConclusionSuccess || second.Repositories[0].LatestEligibleConclusion == nil || *second.Repositories[0].LatestEligibleConclusion != domain.ConclusionSuccess || second.Repositories[0].LatestCompletedAt == nil || second.Repositories[0].LatestCompletedAt.IsZero() || second.Repositories[0].Runs[0].CreatedAt == nil || second.Repositories[0].Runs[0].CreatedAt.IsZero() || second.Repositories[0].Runs[0].StartedAt == nil || second.Repositories[0].Runs[0].StartedAt.IsZero() || second.Repositories[0].Runs[0].CompletedAt == nil || second.Repositories[0].Runs[0].CompletedAt.IsZero() {
 		t.Fatalf("cached snapshot was mutated: %#v", second)
 	}
 }

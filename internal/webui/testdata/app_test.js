@@ -6,6 +6,8 @@ const {
   healthState,
   overallHeadline,
   overallSummary,
+  runConclusion,
+  runTimestampMilliseconds,
   safeRunURL,
   timingMetric
 } = require("../static/app.js");
@@ -85,3 +87,12 @@ assert.equal(eligibleP95Median([
 assert.equal(eligibleP95Median([{ total_runs: 0, p95_duration_seconds: 0 }]), null);
 assert.deepEqual(timingMetric(0, 0, 0), { available: false, p50: null, p95: null });
 assert.deepEqual(timingMetric(120, 300, 5), { available: true, p50: 120, p95: 300 });
+
+assert.equal(runConclusion({ conclusion: "SUCCESS", status: "failure" }), "success");
+assert.equal(runConclusion({ status: "failure" }), "failure");
+assert.equal(runConclusion({}), "unknown");
+assert.equal(runTimestampMilliseconds({ completed_at: "2026-08-24T10:00:00Z", started_at: "2020-01-01T00:00:00Z" }), Date.parse("2026-08-24T10:00:00Z"));
+assert.equal(runTimestampMilliseconds({ started_at: "2026-08-24T09:59:00Z" }), Date.parse("2026-08-24T09:59:00Z"));
+assert.equal(runTimestampMilliseconds({ created_at: "2026-08-24T09:58:00Z" }), Date.parse("2026-08-24T09:58:00Z"));
+assert.equal(runTimestampMilliseconds({ completed_at: null, started_at: null, created_at: null }), null);
+assert.equal(runTimestampMilliseconds({ completed_at: "invalid" }), null);
