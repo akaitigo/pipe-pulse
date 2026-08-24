@@ -12,7 +12,7 @@
 make run-demo
 ```
 
-このtargetは子プロセスから `personal`専用変数を取り除きます。親シェルのトークン値を表示する必要はありません。
+このMakeの処理は、子プロセスから `personal`専用変数を取り除きます。親シェルのトークン値を表示する必要はありません。
 
 ### `personal profile requires PIPE_PULSE_REPOSITORIES`
 
@@ -22,7 +22,7 @@ make run-demo
 export PIPE_PULSE_REPOSITORIES="owner/repository,owner/another-repository"
 ```
 
-各項目に空白を含めず、ownerとリポジトリをslashで1回だけ区切ります。
+各項目に空白を含めず、ownerとリポジトリをslash（`/`）で1回だけ区切ります。
 
 ### `personal profile requires exactly one of GITHUB_TOKEN or GITHUB_TOKEN_FILE`
 
@@ -43,11 +43,11 @@ test -n "${GITHUB_TOKEN_FILE:-}" && echo "GITHUB_TOKEN_FILE is set"
 chmod 600 /absolute/path/to/pipe-pulse-token
 ```
 
-symbolic link、directory、deviceは使用できません。ファイルは空でなく、トークン内部に空白や改行を含めないでください。末尾改行はtrimされます。
+シンボリックリンク、ディレクトリ、デバイスは使用できません。ファイルは空でなく、トークン内部に空白や改行を含めないでください。末尾改行は読み込み時に取り除きます。
 
 ### `personal profile may listen only on localhost or a loopback IP`
 
-`personal`ダッシュボードは認証を持たないため、LAN側のinterfaceへbindできません。
+`personal`ダッシュボードは認証を持たないため、LAN側のネットワークインターフェースでは待ち受けできません。
 
 ```bash
 export PIPE_PULSE_ADDR="127.0.0.1:8080"
@@ -57,36 +57,36 @@ export PIPE_PULSE_ADDR="127.0.0.1:8080"
 
 ### `personal profile requires PIPE_PULSE_DB_PATH`
 
-将来の永続store仕様として、データベースファイルのpathが必須です。
+将来の永続ストレージ仕様として、データベースファイルのパスが必須です。
 
 ```bash
 mkdir -p "$PWD/data"
 export PIPE_PULSE_DB_PATH="$PWD/data/pipe-pulse.db"
 ```
 
-現在のプレビューはパスを検証しますが、Issue #7がマージされるまではファイルを開きません。root、`.`、`:memory:`、既存directoryは指定できません。
+現在のプレビューはパスを検証しますが、Issue #7がマージされるまではファイルを開きません。ルートディレクトリ、`.`、`:memory:`、既存ディレクトリは指定できません。
 
-### refresh / stale / retention設定を拒否された
+### 更新・stale・保持期間の設定を拒否された
 
 次の境界を満たしてください。
 
-- refresh interval: `1m` 以上 `24h` 以下
-- jitter: 0以上、refresh intervalの半分以下
+- 更新間隔（refresh interval）: `1m` 以上 `24h` 以下
+- 時刻分散（jitter）: 0以上、refresh intervalの半分以下
 - stale-after: refresh interval + jitterより大きく、`720h` 以下
-- retention days: 1〜3650の整数で、stale-afterより長い
+- 保持日数（retention days）: 1〜3650の整数で、stale-afterより長い
 
 既定値は `5m`、`30s`、`15m`、`180` 日です。現在は将来仕様の検証だけで、バックグラウンド更新や履歴削除はまだ動きません。
 
 ### `bind: address already in use`
 
-同じポートを別プロセスが使用しています。既存のPipe Pulseを停止するか、loopback上の別ポートを明示してください。
+同じポートを別プロセスが使用しています。既存のPipe Pulseを停止するか、ループバック上の別ポートを明示してください。
 
 ```bash
 export PIPE_PULSE_ADDR="127.0.0.1:18080"
 make run
 ```
 
-`demo`で `make run-demo` を使う場合、targetは `PIPE_PULSE_ADDR` を取り除くため既定の8080を使います。別ポートの `demo` が必要なら、認証情報を設定していない環境で `PIPE_PULSE_PROFILE=demo PIPE_PULSE_ADDR=127.0.0.1:18080 make run` を使います。
+`demo`で `make run-demo` を使う場合、このMakeの処理は `PIPE_PULSE_ADDR` を取り除くため既定の8080を使います。別ポートの `demo` が必要なら、認証情報を設定していない環境で `PIPE_PULSE_PROFILE=demo PIPE_PULSE_ADDR=127.0.0.1:18080 make run` を使います。
 
 ## ブラウザーで開けない
 
@@ -105,13 +105,13 @@ curl --fail --show-error http://127.0.0.1:8080/api/v1/dashboard
 
 ## ダッシュボードの最初の表示が遅い
 
-現在の `personal`プレビューは、最初のダッシュボードリクエストでGitHub収集を同期実行します。複数リポジトリ、pagination、rerun attempt取得により時間がかかる場合があります。初回リクエストのサーバーwrite timeoutは2分です。
+現在の `personal`プレビューは、最初のダッシュボードリクエストでGitHub収集を同期実行します。複数リポジトリ、ページ送り、rerun attempt取得により時間がかかる場合があります。初回リクエストのサーバー書込みタイムアウトは2分です。
 
-同じプロセスへの短時間の再リクエストは、観測期間ごとのスナップショットキャッシュを使います。ブラウザーを連打しても解決しない場合は、警告、ネットワーク、GitHub API status、トークン権限、rate limitを確認します。
+同じプロセスへの短時間の再リクエストは、観測期間ごとのスナップショットキャッシュを使います。ブラウザーを連打しても解決しない場合は、警告、ネットワーク、GitHub APIの稼働状態、トークン権限、API呼出上限（rate limit）を確認します。
 
 ## リポジトリが0件またはスコアが0
 
-0がhealthyを意味するとは限りません。
+0が正常を意味するとは限りません。
 
 - eligible runが0件なら、成功率とスコアは定義どおり0です。
 - `neutral`、`skipped`、待機中、実行中はeligibleではありません。
@@ -122,7 +122,7 @@ curl --fail --show-error http://127.0.0.1:8080/api/v1/dashboard
 
 ## MTTRが「未観測」または`null`
 
-failure episodeの後に、同じworkflow identity・event・branchのsuccessが観測されていない状態です。open episodeに架空の復旧時間を付けないため、これは正常な欠損表現です。`open_failure_episodes` とrun evidenceを確認します。
+failure episodeの後に、同じworkflow・event・branchという識別単位のsuccessが観測されていない状態です。開いたepisodeに架空の復旧時間を付けないため、これは正常な欠損表現です。`open_failure_episodes` と根拠となるrunを確認します。
 
 ## `demo`にGitHub runリンクがない
 
@@ -130,19 +130,19 @@ failure episodeの後に、同じworkflow identity・event・branchのsuccessが
 
 ## 時刻が想定と違う
 
-APIはUTC instantを返し、日本語UIは `ja-JP` / `Asia/Tokyo` へ変換して `JST`を明示します。JSTはUTCより9時間進んでいます。日付をまたぐ場合もあるため、timezoneなしの時刻と比較しないでください。
+APIはUTCの時点を返し、日本語UIは `ja-JP` / `Asia/Tokyo` へ変換して `JST`を明示します。JSTはUTCより9時間進んでいます。日付をまたぐ場合もあるため、タイムゾーンなしの時刻と比較しないでください。
 
-欠損timestampはzero timeや現在時刻で埋めません。fieldがnullなら、収集警告と元runのtimestamp有無を確認します。
+欠損timestampはゼロ時刻や現在時刻で埋めません。fieldがnullなら、収集警告と元runのtimestamp有無を確認します。
 
 ## 部分的な取得失敗の警告が出る
 
 1つのリポジトリの失敗を、他リポジトリの成功結果で隠さないための表示です。まず失敗リポジトリと警告を確認します。
 
-- リポジトリallowlistとaccess権限
-- tokenのリポジトリscope
+- リポジトリの許可一覧とアクセス権
+- トークンのリポジトリ権限範囲
 - GitHub API / ネットワーク状態
-- rate limitまたはpagination上限
-- malformed upstream timestampやattemptレスポンス
+- API呼出上限（rate limit）またはページ送り上限
+- 不正な上流timestampやattemptレスポンス
 
 警告があるスナップショットを「全リポジトリが正常」と扱わないでください。
 
@@ -165,4 +165,4 @@ PIPE_PULSE_PORT=18080 docker compose up --build
 
 ## 解決しない場合
 
-`make check` が成功するか確認し、再現手順、使用プロファイル、影響するcommit、秘密情報を除いたエラーメッセージをIssueへ記載します。トークン、`Authorization` header、非公開のAPIレスポンス、非公開リポジトリ名を公開Issueへ含めないでください。セキュリティ問題の疑いがある場合は[SECURITY.md](../SECURITY.md)の非公開報告を使います。
+`make check` が成功するか確認し、再現手順、使用プロファイル、影響するcommit、秘密情報を除いたエラーメッセージをIssueへ記載します。トークン、`Authorization` HTTPヘッダー、非公開のAPIレスポンス、非公開リポジトリ名を公開Issueへ含めないでください。セキュリティ問題の疑いがある場合は[SECURITY.md](../SECURITY.md)の非公開報告を使います。

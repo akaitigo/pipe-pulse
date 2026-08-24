@@ -1,8 +1,8 @@
-# Dashboard API contract
+# ダッシュボードAPI仕様
 
 ## `GET /healthz`
 
-Returns `200 OK` with:
+`200 OK` と次のJSONを返します。
 
 ```json
 {"status":"ok"}
@@ -10,8 +10,7 @@ Returns `200 OK` with:
 
 ## `GET /api/v1/dashboard?window_days=7|30|90`
 
-Returns the current reliability snapshot. `window_days` is optional and defaults
-to `90`:
+現在の信頼性スナップショットを返します。`window_days` は任意で、省略時は `90` です。
 
 ```json
 {
@@ -105,137 +104,83 @@ to `90`:
 }
 ```
 
-### Semantics
+### 意味
 
-- Rates are numbers in the inclusive range `0..1`.
-- Scores are integers in the inclusive range `0..100`.
-- Durations are non-negative integer seconds.
-- `mttr_seconds` is `null` when no observed failure has a later successful run.
-- `source` is `github`, `fixture`, or `mixed`.
-- `collection.started_at` and `collection.completed_at` delimit the collection
-  work. They are not aliases for evidence freshness or last success.
-- The logical observation window is the half-open UTC interval
-  `[observation_from, observation_to)`. `observation_to` is sampled when the
-  collection starts, so a slow collection does not silently stretch the window.
-- `observation_window_days` is the selected rolling width (`7`, `30`, or `90`).
-  Omitting `window_days` selects `90`. Each width has an independent cache entry,
-  and cached responses retain their original collection and observation times.
-- Unknown query parameters and empty, repeated, malformed, non-integer, or
-  unsupported `window_days` values return `400 Bad Request` before collection.
-  The response is a non-reflective JSON object such as
-  `{"error":"window_days は 7、30、90 のいずれかを指定してください"}`.
-- Repository collection status is `complete`, `partial`, or `failed`. A clean
-  response with zero eligible runs is `complete`; an error with accurate
-  evidence is `partial`; an error without evidence is `failed`.
-- Every configured repository appears once in both `repositories` and
-  `repository_collection`, including failed and clean-empty repositories.
-  Failed repositories have zero-value metrics and do not add fabricated runs to
-  `overall`.
-- `listed_runs` counts list-endpoint records before attempt expansion, while
-  `eligible_runs` counts normalized completed attempts that qualify for metrics.
-- `truncated` is true only when a configured list cap was reached while the
-  upstream response indicated that another page remained. It is independent of
-  partial attempt expansion, which is reported by status and warning.
-- `repository_collection[].latest_completed_at` is the newest normalized
-  completed attempt used as collection-coverage evidence. It can therefore
-  refer to a neutral or skipped attempt and is `null` when no completed attempt
-  was observed. `warning` is `null` for complete collection and a redacted
-  message otherwise.
-- `cache_expires_at` is based on collection completion. Serving a cached
-  snapshot must not advance any collection timestamp.
-- `run_url_origin` is the exact HTTPS origin against which the browser validates
-  outbound workflow-run links. A link on any other origin is not rendered.
-- GitHub snapshots provide run URLs when the upstream value passes that policy.
-  Fixture snapshots use an empty `url` because their run IDs are synthetic.
-- A repository failure must not fail the whole response. It is reported in
-  `warnings`, while successfully collected repositories remain available.
-- When a bounded attempt expansion returns accurate partial evidence, that
-  repository remains present and the omitted evidence is called out in
-  `warnings`; inaccurate list-only rerun timestamps are never substituted.
+- 割合は `0..1` の範囲の数値です。
+- スコアは `0..100` の範囲の整数です。
+- 所要時間は0以上の整数秒です。
+- 観測したfailureの後にsuccess runがない場合、`mttr_seconds` は `null` です。
+- `source` は `github`、`fixture`、`mixed` のいずれかです。
+- `collection.started_at` と `collection.completed_at` は、収集作業の開始と完了を表します。根拠の鮮度や最終成功の別名ではありません。
+- 論理的な観測区間は、UTCの半開区間 `[observation_from, observation_to)` です。`observation_to` は収集開始時に記録するため、収集に時間がかかっても観測区間は暗黙に延びません。
+- `observation_window_days` は選択した期間幅（`7`、`30`、`90`）です。`window_days` を省略すると `90` を選びます。期間幅ごとに独立したキャッシュがあり、キャッシュしたレスポンスは元の収集日時と観測日時を保持します。
+- 未知のquery parameter、空、重複、不正な形式、整数でない値、未対応の `window_days` は、収集開始前に `400 Bad Request` を返します。レスポンスは入力値を反映しない、`{"error":"window_days は 7、30、90 のいずれかを指定してください"}` のようなJSON objectです。
+- リポジトリ収集の `status` は `complete`、`partial`、`failed` のいずれかです。eligible runが0件でもエラーのないレスポンスは `complete`、正確な根拠を含むエラーは `partial`、根拠を取得できなかったエラーは `failed` です。
+- 設定されたすべてのリポジトリは、失敗したものや正常に0件だったものを含め、`repositories` と `repository_collection` の両方へ1回ずつ現れます。失敗したリポジトリの指標はゼロ値ですが、`overall` へ架空のrunを加えません。
+- `listed_runs` はattempt展開前に一覧endpointから得たレコード数、`eligible_runs` は正規化後に指標の対象となった完了済みattempt数です。
+- `truncated` が `true` になるのは、上流レスポンスが次ページの存在を示している状態で、設定した一覧上限へ到達した場合だけです。attemptを一部しか展開できなかった状態とは別であり、後者は `status` と `warning` で示します。
+- `repository_collection[].latest_completed_at` は、収集範囲の根拠に使った、正規化済みの最新完了attemptです。したがって `neutral` や `skipped` のattemptを指す場合があります。完了attemptを観測しなかった場合は `null` です。収集が完全なら `warning` は `null`、それ以外は秘密情報を除いたメッセージです。
+- `cache_expires_at` は収集完了時刻を基準にします。キャッシュしたスナップショットを返しても、収集日時を進めてはいけません。
+- `run_url_origin` は、ブラウザーが外向きのworkflow runリンクを検証するときに使うHTTPSオリジンです。他のオリジンへのリンクは表示しません。
+- GitHubスナップショットでは、上流の値がURL検証方針を満たす場合だけrun URLを返します。fixtureスナップショットのrun IDは合成値なので、`url` は空文字列です。
+- 1つのリポジトリの失敗によって、レスポンス全体を失敗させません。`warnings` で報告し、取得に成功した他のリポジトリは利用できます。
+- 上限付きのattempt展開で正確な部分的根拠を得られた場合、そのリポジトリを残し、省略した根拠を `warnings` で知らせます。不正確な一覧だけのrerun日時で代用することはありません。
 
-### Scores and repository diagnostics
+### スコアとリポジトリ診断
 
-- `score_breakdown` is present under both `overall` and every repository. Its
-  `success_points`, `flaky_points`, and `queue_points` are the unrounded point
-  contributions; `negative_runs` and `eligible_runs` expose their count inputs.
-  `score` is the rounded, clamped sum of the three point fields. All five fields
-  and the score are zero when there are no eligible runs.
-- `repositories[].latest_eligible_conclusion` and
-  `repositories[].latest_completed_at` always describe the same newest eligible
-  attempt. The conclusion is `null` when no eligible attempt exists; its
-  timestamp is also nullable when that attempt lacks a normalized completion
-  time. Unlike the collection field with the same short name, this diagnostic
-  excludes neutral, skipped, queued, and in-progress runs.
-- `open_failure_episodes` counts failure-episode keys whose observed history
-  ends without a later eligible success. It does not invent an MTTR value for
-  those episodes.
-- The dashboard performs one `metrics.Analyze` calculation for the combined
-  snapshot and one for each repository; fields within a scope are not assembled
-  from independently recalculated subsets. See [Metric definitions](metrics.md)
-  for the exact calculation and grouping rules.
+- `score_breakdown` は `overall` と各リポジトリの両方にあります。`success_points`、`flaky_points`、`queue_points` は丸め前の配点、`negative_runs` と `eligible_runs` は計算に使った件数です。`score` は3つの配点を合計した後に丸め、`0..100` に収めた値です。eligible runがなければ、5つのfieldとスコアはすべて0です。
+- `repositories[].latest_eligible_conclusion` と `repositories[].latest_completed_at` は、常に同じ最新eligible attemptを表します。eligible attemptがなければconclusionは `null` です。そのattemptに正規化済み完了日時がない場合、日時も `null` です。収集objectにある同じ短い名前のfieldとは異なり、この診断値は `neutral`、`skipped`、待機中、実行中のrunを除外します。
+- `open_failure_episodes` は、観測履歴が後続eligible successなしで終わったfailure episode keyの数です。そのepisodeに架空のMTTR値を付けません。
+- ダッシュボードは、結合したスナップショットに対して1回、リポジトリごとに1回ずつ `metrics.Analyze` を実行します。同じ範囲内のfieldを、別々に再計算した部分集合から組み立てません。正確な計算とグループ化規則は[指標の定義](metrics.md)を参照してください。
 
-### Run evidence
+### 根拠となるrun
 
-`repositories[].runs` contains at most 20 eligible completed attempts. It is
-newest first by `completed_at` descending (missing timestamps last), numeric
-`run_id` descending, then `attempt` descending. Remaining evidence fields
-provide a stable final tie-break, so input order cannot change the response.
+`repositories[].runs` には、完了したeligible attemptを最大20件含めます。`completed_at` の降順（日時欠損は最後）、数値としての `run_id` の降順、`attempt` の降順で、新しいものを先に並べます。残りの根拠fieldも安定した最終比較条件となるため、入力順によってレスポンスは変わりません。
 
-| Field | Semantics |
+| Field | 意味 |
 | --- | --- |
-| `run_id` | GitHub workflow-run ID encoded as a JSON string. |
-| `workflow_id` | GitHub workflow-definition ID encoded as a JSON string. |
-| `attempt` | One-based run-attempt number. |
-| `workflow_name` | Upstream workflow display name. |
-| `conclusion` | Canonical eligible result such as `success` or `failure`. |
-| `status` | Deprecated compatibility alias; always equals `conclusion`. |
-| `event` | Trigger event, for example `push` or `pull_request`. |
-| `head_branch` | Upstream head branch. |
-| `head_sha` | First seven characters of the commit SHA, or the complete value when shorter. |
-| `created_at` | Nullable UTC creation timestamp. |
-| `started_at` | Nullable UTC attempt-start timestamp. |
-| `completed_at` | Nullable UTC completion timestamp. |
-| `queue_seconds` | Non-negative seconds from creation to start. |
-| `duration_seconds` | Non-negative seconds from start to completion. |
-| `is_flaky_recovery` | `true` only for the first successful attempt that recovers an earlier negative attempt with the same repository and `run_id`. |
-| `url` | Server-validated GitHub Actions run/attempt URL, or the empty string. |
+| `run_id` | JSON文字列としてエンコードしたGitHub workflow run ID。 |
+| `workflow_id` | JSON文字列としてエンコードしたGitHub workflow definition ID。 |
+| `attempt` | 1から始まるrun attempt番号。 |
+| `workflow_name` | 上流のworkflow表示名。 |
+| `conclusion` | `success` や `failure` など、正規化したeligible結果。 |
+| `status` | 廃止予定の互換用別名。常に `conclusion` と等しい。 |
+| `event` | `push` や `pull_request` などのtrigger event。 |
+| `head_branch` | 上流のhead branch。 |
+| `head_sha` | commit SHAの先頭7文字。元の値が短い場合は全体。 |
+| `created_at` | nullになり得るUTC作成日時。 |
+| `started_at` | nullになり得るUTC attempt開始日時。 |
+| `completed_at` | nullになり得るUTC完了日時。 |
+| `queue_seconds` | 作成から開始までの0以上の秒数。 |
+| `duration_seconds` | 開始から完了までの0以上の秒数。 |
+| `is_flaky_recovery` | 同じリポジトリと `run_id` で、前のnegative attemptから最初に回復したsuccess attemptだけが `true`。 |
+| `url` | サーバーで検証済みのGitHub Actions run / attempt URL、または空文字列。 |
 
-IDs are strings because GitHub identifiers can exceed JavaScript's safe integer
-range. Timestamp fields serialize as RFC 3339 UTC strings when present and
-`null` when the normalized value is missing. The `status` deprecation applies
-only to run evidence; collection `status` and `GET /healthz` remain canonical.
+GitHub IDはJavaScriptの安全な整数範囲を越える場合があるため、文字列にします。timestamp fieldは、値がある場合はRFC 3339 UTC文字列、正規化済みの値が欠けている場合は `null` です。`status` の廃止予定は根拠runだけに適用します。収集の `status` と `GET /healthz` は引き続き正式なfieldです。
 
-The server retains a GitHub URL only when its HTTPS origin, repository, run ID,
-attempt path, and absence of credentials/query/fragment match the configured
-policy. The embedded browser independently validates `run_url_origin` and the
-Actions-run path before rendering it as a link. Fixture IDs are synthetic, so
-fixture evidence always uses an empty `url`.
+サーバーがGitHub URLを保持するのは、HTTPSオリジン、リポジトリ、run ID、attempt pathが設定済みpolicyと一致し、認証情報、query、fragmentを含まない場合だけです。組み込みブラウザーも、リンクを表示する前に `run_url_origin` とActions run pathを独立して検証します。fixture IDは合成値なので、fixtureの根拠は常に空の `url` を使います。
 
-### Read-only evidence boundary
+### 読み取り専用の根拠境界
 
-Collection requests only the bounded GitHub Actions run-list and attempt
-metadata represented above. Pipe Pulse does not fetch workflow logs, artifacts,
-job output, or repository/workflow source contents, and it never reruns,
-cancels, dispatches, or otherwise mutates a workflow.
+収集で要求するのは、上限付きのGitHub Actions run一覧と、上記のattemptメタデータだけです。Pipe Pulseはworkflow log、artifact、job output、リポジトリやworkflowのソースコードを取得せず、workflowのrerun、cancel、dispatch、その他の変更も行いません。
 
-## Runtime configuration
+## 実行時設定
 
-| Variable | Meaning | Default |
+| 環境変数 | 意味 | 既定値 |
 | --- | --- | --- |
-| `PIPE_PULSE_PROFILE` | Closed runtime profile: `demo` or `personal` | `demo` |
-| `PIPE_PULSE_ADDR` | HTTP listen address | `127.0.0.1:8080` |
-| `PIPE_PULSE_CONTAINER` | Compose-owned internal-bind marker | `false` |
-| `PIPE_PULSE_REPOSITORIES` | Personal-only comma-separated `owner/repo` names | required in personal mode |
-| `GITHUB_TOKEN` | Personal-only environment token source | exactly one token source required |
-| `GITHUB_TOKEN_FILE` | Personal-only owner-readable token file | exactly one token source required |
-| `PIPE_PULSE_GITHUB_API_URL` | GitHub API base URL for tests/GHE | `https://api.github.com` |
-| `PIPE_PULSE_GITHUB_API_VERSION` | REST version accepted by GitHub/GHES | `2026-03-10` |
-| `PIPE_PULSE_GITHUB_WEB_URL` | HTTPS origin allowed for outbound run links | inferred from API URL |
-| `PIPE_PULSE_DB_PATH` | Personal-only persistent SQLite file contract | required in personal mode |
-| `PIPE_PULSE_REFRESH_INTERVAL` | Planned background refresh interval | `5m` |
-| `PIPE_PULSE_REFRESH_JITTER` | Planned scheduling jitter | `30s` |
-| `PIPE_PULSE_STALE_AFTER` | Planned last-known-good limit | `15m` |
-| `PIPE_PULSE_RETENTION_DAYS` | Planned normalized-history retention | `180` |
+| `PIPE_PULSE_PROFILE` | 閉じた実行プロファイル: `demo` または `personal` | `demo` |
+| `PIPE_PULSE_ADDR` | HTTP待受けアドレス | `127.0.0.1:8080` |
+| `PIPE_PULSE_CONTAINER` | Composeが管理するコンテナ内部の待受けを示す値 | `false` |
+| `PIPE_PULSE_REPOSITORIES` | `personal`専用のカンマ区切り `owner/repo` | `personal`では必須 |
+| `GITHUB_TOKEN` | `personal`専用の環境変数トークン | 2つのトークン指定方法から1つだけ必須 |
+| `GITHUB_TOKEN_FILE` | `personal`専用の、所有者だけが読めるトークンファイル | 2つのトークン指定方法から1つだけ必須 |
+| `PIPE_PULSE_GITHUB_API_URL` | テストまたはGHE向けのGitHub APIベースURL | `https://api.github.com` |
+| `PIPE_PULSE_GITHUB_API_VERSION` | GitHub / GHESが受け付けるREST APIバージョン | `2026-03-10` |
+| `PIPE_PULSE_GITHUB_WEB_URL` | 外向きrunリンクに許可するHTTPSオリジン | API URLから推定 |
+| `PIPE_PULSE_DB_PATH` | `personal`専用の永続SQLiteファイル契約 | `personal`では必須 |
+| `PIPE_PULSE_REFRESH_INTERVAL` | 予定するバックグラウンド更新間隔 | `5m` |
+| `PIPE_PULSE_REFRESH_JITTER` | 予定する更新時刻の分散幅 | `30s` |
+| `PIPE_PULSE_STALE_AFTER` | 予定するlast-known-good上限 | `15m` |
+| `PIPE_PULSE_RETENTION_DAYS` | 予定する正規化履歴の保持日数 | `180` |
 
-Profile semantics and the transitional status of persistence and background
-refresh are specified in [Operating profiles](operating-profiles.md).
+プロファイルの意味と、永続化・バックグラウンド更新が移行中であることは[運用プロファイル](operating-profiles.md)に記載しています。

@@ -79,7 +79,7 @@ export PIPE_PULSE_DB_PATH="$PWD/data/pipe-pulse.db"
 make run
 ```
 
-起動ログに `profile=personal`、`source=github`、想定したリポジトリ件数が表示されることを確認します。ログにトークンや `Authorization` headerが出ないことも確認してください。
+起動ログに `profile=personal`、`source=github`、想定したリポジトリ件数が表示されることを確認します。ログにトークンや `Authorization` HTTPヘッダーが出ないことも確認してください。
 
 最初のダッシュボードリクエストは、リポジトリごとにGitHub APIを同期取得するため時間がかかる場合があります。サーバーの初回リクエスト用書込みタイムアウトは2分です。短時間は、観測期間ごとのスナップショットキャッシュを再利用します。
 
@@ -123,7 +123,7 @@ curl --fail --show-error 'http://127.0.0.1:8080/api/v1/dashboard?window_days=90'
 2. `/healthz` のHTTP 200を確認する
 3. 選択した7日、30日、90日の観測期間を確認する
 4. ダッシュボードの収集範囲と警告を確認する
-5. 失敗優先のリポジトリ一覧から、open failure episode、スコア内訳、根拠となるrunを確認する
+5. 失敗優先のリポジトリ一覧から、開いたfailure episode、スコア内訳、根拠となるrunを確認する
 6. `personal`だけ、検証済みリンクからGitHub Actions runを開く
 
 `/healthz` は現時点ではプロセスのlivenessだけを示します。スナップショットの鮮度やGitHub収集の成功を示すreadiness endpointではありません。
@@ -135,7 +135,7 @@ curl --fail --show-error 'http://127.0.0.1:8080/api/v1/dashboard?window_days=90'
 - トークン、privateリポジトリ名、個人のcommit情報が画面・ログ・スクリーンショットにない
 - fixture runに外部リンクがない
 - 日本語UIで、日時がJSTを明示している
-- ブラウザーの別tabやターミナルに非公開の `personal`レスポンスを残していない
+- ブラウザーの別タブやターミナルに非公開の `personal`レスポンスを残していない
 
 ## 7. インシデント対応
 
@@ -153,6 +153,6 @@ curl --fail --show-error 'http://127.0.0.1:8080/api/v1/dashboard?window_days=90'
 
 ### 収集が失敗または部分成功になった
 
-正常な0件として扱わず、ダッシュボードの警告とリポジトリの収集範囲を記録します。認証情報、リポジトリ一覧、GitHub API status、rate limit、ネットワークを確認してください。現在のプレビューには永続的なlast-known-goodがないため、プロセス再起動後に復旧用データを保持できません。
+正常な0件として扱わず、ダッシュボードの警告とリポジトリの収集範囲を記録します。認証情報、リポジトリ一覧、GitHub APIの稼働状態、API呼出上限（rate limit）、ネットワークを確認してください。現在のプレビューには永続的なlast-known-goodがないため、プロセス再起動後に復旧用データを保持できません。
 
 一般的な起動エラーと確認方法は[問題の切り分け](troubleshooting.md)を参照してください。

@@ -1,29 +1,27 @@
-# Architecture
+# アーキテクチャ
 
-Pipe Pulse is one Go process with a deliberately narrow read-only boundary. It
-collects completed GitHub Actions run metadata, normalizes it, calculates a
-snapshot, and serves that snapshot through a JSON API and embedded web UI.
+Pipe Pulseは、読み取り専用の境界を意図的に狭くした1つのGoプロセスです。完了したGitHub Actions runのメタデータを収集・正規化し、スナップショットを計算して、JSON APIと組み込みWeb UIから配信します。
 
-## Data flow
+## データの流れ
 
 ```text
                   ┌─────────────────────┐
                   │ GitHub Actions API  │
                   └──────────┬──────────┘
-                             │ read-only workflow-run metadata
+                             │ 読み取り専用のworkflow runメタデータ
 ┌──────────────────┐         │
-│ Bundled fixtures │─────────┤
+│ 組み込みfixture  │─────────┤
 └──────────────────┘         v
                        ┌───────────┐
-                       │ Collector │  pagination, bounded inputs,
-                       └─────┬─────┘  per-repository warnings
+                       │ Collector │  ページ送り、入力件数の上限、
+                       └─────┬─────┘  リポジトリ単位の警告
                              v
                        ┌────────────┐
-                       │ Normalizer │  timestamps, conclusions,
-                       └─────┬──────┘  workflow/commit identity
+                       │ Normalizer │  日時、conclusion、
+                       └─────┬──────┘  workflow / commitの識別情報
                              v
                        ┌─────────┐
-                       │ Metrics │  deterministic pure calculations
+                       │ Metrics │  入力が同じなら結果も同じになる純粋な計算
                        └────┬────┘
                             v
                  ┌──────────────────────┐
@@ -31,101 +29,53 @@ snapshot, and serves that snapshot through a JSON API and embedded web UI.
                  └──────────┬───────────┘
                             v
                  ┌──────────────────────┐
-                 │ Embedded browser UI  │──> GitHub workflow-run links
+                 │ 組み込みブラウザーUI│──> GitHub workflow runリンク
                  └──────────────────────┘
 ```
 
-## Components and boundaries
+## 構成要素と境界
 
 ### Collector
 
-The collector chooses one source at startup:
+Collectorは、起動時にデータ元を1つ選びます。
 
-- In the default `demo` profile, deterministic bundled fixture data keeps the
-  dashboard available offline. Synthetic fixture runs never claim a real
-  GitHub run URL. Credential-bearing or GitHub endpoint settings conflict with
-  this profile and fail before startup.
-- In the explicitly selected `personal` profile, the GitHub collector reads
-  Actions run metadata for each configured `owner/repo` value using exactly one
-  read-only token source.
+- 既定の `demo`プロファイルでは、同じ入力から同じ結果が得られる組み込みfixtureにより、オフラインでもダッシュボードを表示できます。合成fixtureのrunに、実在するGitHub run URLを付けません。認証情報やGitHub接続先を含む設定はこのプロファイルと矛盾するため、サーバー起動前に拒否します。
+- 明示的に選ぶ `personal`プロファイルでは、GitHub `Collector` が設定済みの各 `owner/repo` についてActions runメタデータを読みます。トークンの指定方法は、読み取り専用のものを必ず1つだけ使います。
 
-A repository-level error becomes a warning. Other repositories still
-contribute to the snapshot. Structured collection coverage keeps every
-configured repository visible as complete, partial, or failed; a failed
-repository receives zero-value display metrics without contributing fabricated
-evidence to the overall calculation. The top-level `source` identifies fixture
-or GitHub collection; the API reserves `mixed` for a future explicit fallback mode.
-Authentication headers and tokens must never appear in logs or API errors.
+リポジトリ単位のエラーは警告として扱い、他のリポジトリは引き続きスナップショットの計算対象になります。構造化した収集範囲により、設定したすべてのリポジトリを `complete`、`partial`、`failed` のいずれかとして表示します。収集に失敗したリポジトリには表示用のゼロ値指標を設定しますが、全体計算へ架空の根拠runを加えません。最上位の `source` はfixture収集かGitHub収集かを示します。APIは、将来明示的な代替収集モードを追加する場合に備えて `mixed` を予約しています。認証用HTTPヘッダーとトークンをログやAPIエラーへ出してはいけません。
 
-For a rerun, GitHub's repository-wide list response retains the original run's
-`created_at` while exposing the latest attempt's other timestamps. The
-collector therefore reads the attempt endpoints for rerun records—including
-the latest attempt—before calculating queue time or flakiness. Attempt requests
-and pagination are bounded, and redirects or pagination links may not cross the
-configured API origin.
+GitHubのリポジトリ全体のrun一覧は、rerunについて、元runの `created_at` を保持したまま、その他の日時には最新attemptの値を返します。そのため `Collector` は、待機時間やflaky recoveryを計算する前に、最新attemptを含むrerunレコードをattempt endpointから読みます。attemptリクエストとページ送りには上限があり、リダイレクト先や次ページリンクが設定済みAPIオリジンを越えることは許可しません。
 
-### Normalization and metrics
+### 正規化と指標計算
 
-GitHub's transport representation is converted into a small internal run
-record before calculation. Metric functions operate on these records rather
-than making network requests. This separation keeps edge cases reproducible
-with fixtures and table-driven tests. The formulas and ordering rules are
-specified in [Metric definitions](metrics.md).
+計算前に、GitHubの通信上の表現を小さな内部runレコードへ変換します。指標関数はこのレコードだけを処理し、ネットワークリクエストを行いません。この分離により、境界条件をfixtureと表駆動テストで再現できます。計算式と並べ替え規則は[指標の定義](metrics.md)に記載しています。
 
-### HTTP API and embedded UI
+### HTTP APIと組み込みUI
 
-The server owns both surfaces:
+サーバーは、APIとUIの両方を管理します。
 
-- `GET /healthz` is a shallow process-health endpoint.
-- `GET /api/v1/dashboard?window_days=7|30|90` returns the current snapshot;
-  omission preserves the 90-day default.
-- `/` serves the dashboard assets embedded in the binary.
+- `GET /healthz` はプロセスが応答できるかだけを確認するendpointです。
+- `GET /api/v1/dashboard?window_days=7|30|90` は現在のスナップショットを返します。`window_days` を省略すると既定の90日になります。
+- `/` はバイナリへ組み込んだダッシュボードの静的ファイルを返します。
 
-The shared response schema is specified in [Dashboard API contract](api-contract.md).
-The UI receives the calculated response only. It never receives the GitHub
-token and does not call GitHub's API directly. It renders a workflow-run link
-only when its HTTPS origin exactly matches the server-provided, operator-derived
-`run_url_origin` and its path has the expected Actions-run shape.
+共有レスポンスschemaは[ダッシュボードAPI仕様](api-contract.md)に記載しています。UIが受け取るのは計算済みレスポンスだけです。GitHubトークンを受け取らず、GitHub APIを直接呼びません。workflow runリンクを表示するのは、HTTPSオリジンが、運用者設定からサーバーが返した `run_url_origin` と完全に一致し、かつパスが想定したActions run形式である場合だけです。
 
-Collection timestamps distinguish work start and completion from the selected
-half-open UTC evidence window. The supported rolling widths are 7, 30, and 90
-days. Per-repository listed and eligible counts, cap
-truncation, and redacted warnings allow callers to distinguish a healthy empty
-repository from missing evidence. Cached reads retain the original timestamps.
+収集日時では、作業の開始・完了と、選択したUTCの半開観測区間を区別します。選べる期間は直前7日、30日、90日です。リポジトリごとの一覧件数・eligible件数、上限到達による打切り、秘密情報を除いた警告により、正常に0件だったリポジトリと、根拠を取得できなかったリポジトリを区別できます。キャッシュしたレスポンスでも元の収集日時を保持します。
 
-## Runtime and deployment
+## 実行環境と配置
 
-The runtime has two closed profiles. `demo` is the default and always uses
-bundled fixtures without credentials, external collection, or persistence.
-`personal` must be selected explicitly and requires an explicit repository
-allowlist, exactly one read-only token source, loopback ingress, and a
-persistent database path. A token's mere presence never selects a profile. See
-[Operating profiles](operating-profiles.md) for the full contract and the
-native-versus-Compose loopback boundary.
+実行環境には、境界を閉じた2つのプロファイルがあります。既定の `demo` は、認証情報、外部収集、永続化を使わず、常に組み込みfixtureを使います。`personal` は明示的に選択する必要があり、リポジトリ一覧、読み取り専用トークンの指定方法1つ、ループバックでの待受け、永続データベースのパスが必要です。トークンが存在するだけではプロファイルを選びません。詳しい契約と、通常のプロセスとComposeにおけるループバック境界は[運用プロファイル](operating-profiles.md)を参照してください。
 
-The transitional implementation still keeps source data and calculated
-snapshots in process memory; GitHub remains the source of truth. A short
-one-minute cache is partitioned by observation-window width. Collection remains
-serialized, so concurrent browser requests for the same width share one
-immutable snapshot without multiplying GitHub API work or mixing evidence from
-another width. SQLite persistence and a request-independent
-refresh coordinator are explicitly tracked work and must not be inferred from
-their validated configuration fields. The single binary listens on
-`127.0.0.1:8080` by default. The container runs as a non-root user with no Linux
-capabilities and works with a read-only root filesystem.
+移行中の実装では、収集したデータと計算済みスナップショットをまだプロセス内メモリに保持し、GitHubを正本とします。1分間の短いキャッシュは、観測期間ごとに分かれています。収集処理を直列化しているため、同じ期間に対する同時ブラウザーリクエストは、変更しない1つのスナップショットを共有します。GitHub APIへの処理を重複させず、別期間の根拠も混在させません。SQLite永続化と、HTTPリクエストに依存しない `RefreshCoordinator` は追跡中の作業です。設定fieldが検証されることを、機能が実装済みである根拠にしてはいけません。1つのバイナリが、既定では `127.0.0.1:8080` で待ち受けます。コンテナはroot以外の利用者で実行し、Linux capabilityを持たず、読み取り専用のrootファイルシステムで動作します。
 
-The current Compose service is demo-only and publishes only to host loopback.
-A native personal process is restricted to an explicit loopback address. Any
-future network-visible or shared deployment requires a separate authenticated
-ingress design; it is not enabled by a generic address override.
+現在のComposeサービスは `demo` 専用で、ホストのループバックだけへ公開します。通常の `personal`プロセスも、明示的なループバックアドレスだけで待ち受けます。将来ネットワークから見える場所へ配置したり、複数人で共有したりする場合は、認証済みの受信経路を別途設計する必要があります。単に待受けアドレスを上書きして有効にすることはできません。
 
-## Deliberate MVP constraints
+## 意図的なMVP制約
 
-- No workflow rerun, cancellation, dispatch, or repository mutation.
-- No workflow logs, artifacts, source code, or secret values.
-- No end-user authentication or multi-tenant isolation.
-- No durable history or cross-snapshot trends.
-- No opaque or AI-generated health judgment.
+- workflowのrerun、cancel、dispatch、リポジトリの変更を行わない
+- workflow log、artifact、ソースコード、秘密情報を取得しない
+- 利用者認証や複数tenant間の分離を持たない
+- 永続履歴や、複数スナップショットをまたぐtrendを持たない
+- 不透明な判定や、AIが生成した健全性判断を表示しない
 
-These constraints keep least privilege and metric correctness testable before
-adding persistence, a GitHub App installation flow, and trend analysis.
+これらの制約により、永続化、GitHub Appのinstallation flow、trend分析を追加する前に、最小権限と指標の正確性をテストできます。

@@ -32,7 +32,7 @@ GitHub APIの接続先設定を変えても、`demo` をネットワーク接続
 - リポジトリ一覧は必須で、`owner/repository` 形式で列挙します。空の一覧へ `demo` の既定リポジトリを補いません。
 - トークンは `GITHUB_TOKEN` または `GITHUB_TOKEN_FILE` のどちらか1つだけで渡します。内容が同じでも、両方の指定はエラーです。
 - fine-grained PATは設定したリポジトリだけに制限し、`Metadata: Read` と `Actions: Read` だけを付与します。書込み権限は不要で、使用しません。
-- トークンファイルは容量に上限のある空でない通常ファイルとし、`group` や `other` へアクセス権を与えません。将来コンテナで使う場合は読み取り専用でマウントします。内容と生成される `Authorization` headerを、ログ、エラー、APIレスポンス、ブラウザーの静的ファイル、スクリーンショット、永続データへ出しません。
+- トークンファイルは容量に上限のある空でない通常ファイルとし、`group` や `other` へアクセス権を与えません。将来コンテナで使う場合は読み取り専用でマウントします。内容と生成される `Authorization` HTTPヘッダーを、ログ、エラー、APIレスポンス、ブラウザーの静的ファイル、スクリーンショット、永続データへ出しません。
 - 通常のプロセスはループバックの待受けアドレスを明示します。非公開の開発メタデータを含む、認証なしのダッシュボードをLANへ公開しません。
 
 環境変数のトークンは対話的な利用には便利ですが、プロセスやコンテナの調査から見える範囲が広がります。無人運用では、アクセス権を制限したトークンファイルを推奨します。どちらを選んでも、GitHubを読み取り専用にする製品境界は変わりません。
@@ -55,8 +55,8 @@ GitHub APIの接続先設定を変えても、`demo` をネットワーク接続
 
 したがって、現在の実装を常時自動運用が完成したものとして説明してはいけません。完成には少なくとも次が必要です。
 
-1. SQLite store、transactional migration、専用の書込み可能ボリューム、再起動後の復旧を実装する[Issue #7](https://github.com/akaitigo/pipe-pulse/issues/7)
-2. refresh coordinator、intervalとjitter、last-known-good、staleness policy、readinessの意味を実装する[Issue #9](https://github.com/akaitigo/pipe-pulse/issues/9)
+1. SQLite保存層、transactional migration、専用の書込み可能ボリューム、再起動後の復旧を実装する[Issue #7](https://github.com/akaitigo/pipe-pulse/issues/7)
+2. `RefreshCoordinator`、更新間隔と時刻分散、last-known-good、古さの判定方針、readinessの意味を実装する[Issue #9](https://github.com/akaitigo/pipe-pulse/issues/9)
 
 現在は `personal` のコンテナモードも起動時に拒否します。SQLite storeとバックグラウンド更新を備えたComposeサービスが完成するまでは、`personal`は通常のプロセスでだけ実行してください。
 
@@ -65,7 +65,7 @@ GitHub APIの接続先設定を変えても、`demo` をネットワーク接続
 完成した `personal` の実行環境は、4つの責務を分けます。
 
 ```text
-GitHub collector -> RefreshCoordinator -> Store -> snapshot reader -> HTTP API
+GitHub収集 -> RefreshCoordinator -> Store -> スナップショット読取り -> HTTP API
                          |                  |
                          |                  `- 正規化した根拠とsnapshot
                          `- schedule、jitter、singleflight、shutdown
@@ -73,7 +73,7 @@ GitHub collector -> RefreshCoordinator -> Store -> snapshot reader -> HTTP API
 
 - `Collector` は上限付きの読み取り専用データを上流から取得します。実行時刻や保存方法は決めません。
 - `RefreshCoordinator` は収集開始時刻を管理し、同時refreshを1つに制限し、intervalとjitterを適用して停止処理を行います。HTTPリクエストから分離して動作します。
-- `Store` は正規化した根拠、収集結果、スナップショットをtransaction内でまとめてcommitします。GitHubトークン、`Authorization` header、未加工のAPIレスポンス、workflow log、artifact、リポジトリのソースコードは保存しません。
+- `Store` は正規化した根拠、収集結果、スナップショットを1つのtransactionとしてまとめてcommitします。GitHubトークン、`Authorization` HTTPヘッダー、未加工のAPIレスポンス、workflow log、artifact、リポジトリのソースコードは保存しません。
 - HTTP APIは、変更しない最新スナップショット、またはlast-known-goodスナップショットを読みます。coordinator導入後は、ブラウザーからのアクセスを契機にGitHub収集を開始しません。
 
 ここに示したのは予定する境界です。移行中の実装に `Store` や `RefreshCoordinator` が存在するという説明ではありません。
@@ -100,9 +100,9 @@ GitHub collector -> RefreshCoordinator -> Store -> snapshot reader -> HTTP API
 - **永続化:** スナップショットを含むtransactionをcommitした時刻。storeが存在するまではAPI fieldを設けず、プロセス内スナップショットに架空の値を付けない
 - **最終成功:** 定義済みの成功条件を満たした最新収集の完了時刻。失敗したrefreshでは進めない。部分成功では、リポジトリ単位の時刻だけが進み、全体の成功時刻は進まない場合がある
 
-APIは不明または存在しない時刻を欠損値として返し、zero timeや現在のリクエスト時刻で埋めません。特に、`generated_at` を `last_success_at` と呼び替えず、古いスナップショットを配信しただけで新しく取得したように見せません。
+APIは不明または存在しない時刻を欠損値として返し、ゼロ時刻や現在のリクエスト時刻で埋めません。特に、`generated_at` を `last_success_at` と呼び替えず、古いスナップショットを配信しただけで新しく取得したように見せません。
 
-日本語UIではUTCの時点を `ja-JP` / `Asia/Tokyo` に変換し、`JST`を明記します。内部値と表示値の境界は[日本語表記と日時](japanese-writing-guide.md#日時とtimezone)に従います。
+日本語UIではUTCの時点を `ja-JP` / `Asia/Tokyo` に変換し、`JST`を明記します。内部値と表示値の境界は[日本語表記と日時](japanese-writing-guide.md#日時とタイムゾーン)に従います。
 
 ## GitHub Appとwebhookを使わない理由
 
