@@ -1,42 +1,30 @@
-# Security policy
+# セキュリティポリシー
 
-## Supported versions
+## サポート対象バージョン
 
-Pipe Pulse is pre-1.0 software. Security fixes are applied to the latest commit
-on `main`; older snapshots and forks are not maintained by this repository.
+Pipe Pulseはv1.0.0未満のソフトウェアです。セキュリティ修正は `main` の最新commitへ適用します。このリポジトリでは、過去のスナップショットやforkを保守しません。
 
-## Reporting a vulnerability
+## 脆弱性を報告する
 
-Please do not open a public issue for a suspected vulnerability. Use GitHub's
-**Report a vulnerability** flow on the repository Security tab to create a
-private security advisory. Include:
+脆弱性の疑いを公開Issueへ投稿しないでください。リポジトリのSecurityタブにある **Report a vulnerability** から、非公開のsecurity advisoryを作成してください。次の情報を含めてください。
 
-- A concise description and likely impact
-- Reproduction steps or a minimal proof of concept
-- The affected commit and deployment mode
-- Whether a GitHub token or private metadata may have been exposed
-- Any mitigation you have already tested
+- 短い説明と想定される影響
+- 再現手順、または最小限のproof of concept
+- 影響するcommitと運用形態
+- GitHubトークンまたは非公開メタデータが露出した可能性
+- すでに確認した緩和策
 
-If private vulnerability reporting is unavailable, contact the repository
-owner privately through the contact method listed on their GitHub profile and
-ask for a secure reporting channel. Do not include secrets in the initial
-message.
+最初の報告に、実際のトークンや非公開リポジトリのデータを含めないでください。private vulnerability reportingを利用できない場合は、公開Issueを作り、脆弱性の詳細や秘密情報を含めずに「非公開の連絡経路を案内してください」とだけ依頼してください。Issueのタイトルは `Security: 非公開連絡経路の案内依頼` とし、影響箇所、再現手順、非公開リポジトリ名は記載しません。
 
-You should receive acknowledgement within seven days. Timing for validation,
-fixes, and disclosure depends on severity and whether credentials must be
-revoked. Please rotate any token you believe was exposed rather than waiting
-for the investigation.
+7日以内の受領連絡を目標とします。検証、修正、公開までの期間は、深刻度と認証情報を失効する必要性によって変わります。トークンの露出が疑われる場合は、調査完了を待たずに既存トークンを失効し、新しいトークンを発行してください。
 
-## Operational precautions
+## 運用時の注意
 
-- Give Pipe Pulse only `Metadata: Read` and `Actions: Read` access to the
-  repositories being inspected.
-- Use the fixture-only demo profile for public demonstrations.
-- Keep the personal profile on loopback. Network-visible or shared deployment
-  is unsupported without a separate authenticated-ingress threat model.
-- Treat dashboard output as potentially sensitive engineering metadata.
-- Never put a real token in `.env.example`, an issue, test fixture, screenshot,
-  or workflow log.
+- Pipe Pulseへ許可するのは、対象リポジトリに対する `Metadata: Read` と `Actions: Read` だけにします。
+- 公開デモでは、ローカルfixtureだけを使う `demo`プロファイルを使用します。
+- `personal`プロファイルはループバックで使用します。ネットワークへ公開したり共有したりする運用は、認証済みの受信経路を含む別の脅威モデルがない限りサポート対象外です。
+- ダッシュボード出力も、機密性のある開発メタデータとして扱います。
+- 実際のトークンを `.env.example`、Issue、テストfixture、スクリーンショット、workflow logへ入れません。
+- トークンファイルはリポジトリ外に置いた、所有者だけが読める通常ファイルにし、バックアップとクラッシュレポートにも秘密情報が混入しないよう管理します。
 
-See [Security and privacy boundaries](docs/security-and-privacy.md) for the
-MVP threat model and explicit non-goals.
+v1の脅威モデルと明示的な非対象範囲は[セキュリティとプライバシーの境界](docs/security-and-privacy.md)を参照してください。

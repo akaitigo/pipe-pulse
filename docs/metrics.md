@@ -1,143 +1,101 @@
-# Metric definitions
+# 指標の定義
 
-Pipe Pulse metrics are deterministic transformations of the workflow runs in a
-snapshot. The dashboard does not infer failure causes and does not hide its
-weights. This document is the normative MVP calculation contract.
+Pipe Pulseの指標は、スナップショットに含まれるworkflow runを、入力が同じなら結果も同じになる規則で変換したものです。ダッシュボードは失敗原因を推測せず、重みも隠しません。この文書をv1の計算仕様の正本とします。
 
-## One analysis per scope
+用語に不慣れな場合は、先に[日本語表記と日時](japanese-writing-guide.md#技術用語)の短い定義を確認してください。
 
-The dashboard calls `metrics.Analyze` once for the combined snapshot and once
-for each repository. Each call filters and orders one immutable run set, then
-returns the summary, score breakdown, newest eligible attempt, ordered eligible
-evidence, flaky-recovery markers, MTTR, and open failure-episode count together.
-API fields for a scope therefore do not come from independently recalculated
-metric subsets.
+## 範囲ごとに1回だけ分析する
 
-`metrics.Calculate` is a compatibility wrapper around `Analyze`. It does not
-define a second calculation path.
+ダッシュボードは、スナップショット全体に対して1回、各リポジトリに対して1回ずつ `metrics.Analyze` を呼びます。1回の呼び出しが、変更しないrun集合を絞り込み・並べ替えし、集計、スコア内訳、最新eligible attempt、順序付きの根拠run、flaky recoveryの印、MTTR、開いたfailure episode数をまとめて返します。
 
-## Run eligibility
+したがって、同じ範囲のAPI fieldが、別々に再計算された指標の部分集合から作られることはありません。
 
-A run is eligible only when it is completed and has one of these conclusions:
+`metrics.Calculate` は `Analyze` を呼ぶ互換用の関数であり、別の計算経路を定義しません。
 
-- Positive: `success`
-- Negative: `failure`, `timed_out`, `cancelled`, `startup_failure`, `stale`,
-  or `action_required`
+## 対象run（eligibility）
 
-Runs concluded as `neutral` or `skipped` are excluded, as are queued or
-in-progress runs. Excluded runs do not enter denominators, percentile samples,
-flaky recovery detection, or MTTR episodes.
+完了し、次のいずれかのconclusionを持つrunだけがeligibleです。
 
-GitHub mode requests runs created during the previous 90 days and caps the list
-at 300 runs per repository before expanding bounded rerun-attempt metadata. All
-metrics use the eligible completed runs actually present in that collected
-snapshot. Therefore the observation window, collection cap, and generated
-timestamp are part of the evidence for interpreting a value.
+- 成功: `success`
+- 失敗側: `failure`、`timed_out`、`cancelled`、`startup_failure`、`stale`、`action_required`
 
-## Success rate
+`neutral` または `skipped` で完了したrunと、待機中または実行中のrunは対象外です。対象外runは、分母、パーセンタイルの標本、flaky recovery検出、MTTR episodeのいずれにも入りません。
+
+GitHubモードは、選択された観測期間に作られたrunを要求します。選べる期間は直前7日、30日、90日で、省略時は90日です。リポジトリごとの一覧は300件を上限にし、その後で上限付きのrerun attemptメタデータを展開します。すべての指標は、取得済みスナップショットに実際に含まれるeligible runだけで計算します。そのため、観測期間、収集上限、生成日時も値を解釈するための根拠です。
+
+## 成功率
 
 ```text
 success_rate = successful_runs / eligible_runs
 ```
 
-The value is in the inclusive range `0..1`. When there are no eligible runs,
-the rate is `0` and the health score is also `0`.
+値は `0..1` の範囲です。eligible runが0件なら、成功率とヘルススコアはどちらも0です。
 
-## Duration and queue percentiles
+## 実行時間と待機時間のp50 / p95
 
-For each eligible normalized run:
+正規化された各eligible runに対して、次を計算します。
 
 ```text
 duration_seconds = updated_at - run_started_at
 queue_seconds    = run_started_at - created_at
 ```
 
-Missing `run_started_at` or `updated_at` values fall back to the preceding
-timestamp. Zero or reversed timestamp pairs are then clamped to zero rather
-than converted into negative durations. An upstream timestamp string that
-cannot be parsed fails that repository collection visibly through `warnings`
-and does not enter the snapshot. Values are non-negative integer seconds.
+`run_started_at` または `updated_at` が欠けている場合は、代わりに直前のtimestampを使います。その後、同じ時刻または時系列が逆転したtimestampの組は、負の実行時間にせず0へ補正します。上流のtimestamp文字列を日時として解釈できない場合は、リポジトリ収集の失敗を `warnings` で明示し、そのデータはスナップショットへ入れません。値は0以上の整数秒です。
 
-Pipe Pulse uses the nearest-rank percentile. For `N` samples sorted ascending,
-the one-based rank for percentile `p` is:
+Pipe Pulseはnearest-rank法のパーセンタイルを使います。`N` 個の観測値を昇順に並べたとき、パーセンタイル `p` の1から始まる順位は次のとおりです。
 
 ```text
 rank = ceil(p * N)
 ```
 
-The rank is clamped to `1..N`; no interpolation occurs. Thus p50 and p95 remain
-actual observed values. When no valid sample exists, the metric uses `0`.
+`rank` は `1..N` の範囲に収め、補間しません。そのためp50とp95は、実際に観測した値のいずれかです。有効な観測値がなければ指標は0です。
 
-## Flaky recoveries
+## flaky recovery
 
-Attempts are grouped by repository and GitHub workflow run ID, then ordered by
-attempt and completion time. A run contributes exactly one flaky recovery when
-at least one negative eligible attempt precedes a successful eligible attempt
-for that same run ID.
+attemptをリポジトリとGitHub workflow run IDでグループ化し、attempt番号と完了時刻で並べます。同じrun IDで、失敗側のeligible attemptが1件以上あり、その後に成功したeligible attemptがあれば、そのrunはflaky recoveryを1件だけ加算します。
 
-Two independently triggered runs at the same commit are not treated as a
-retry. GitHub preserves the run ID and increments `run_attempt` when the
-**Re-run jobs** operation is used; Pipe Pulse uses that identity instead of
-guessing from a shared workflow name or commit SHA.
+同じcommitで別々にtriggerされたrunはretryとみなしません。GitHubの **Re-run jobs** はrun IDを保ち、`run_attempt` を増やします。Pipe Pulseは、workflow名やcommit SHAの一致から推測せず、このrun IDを識別子として使います。
 
-Only the first success that follows an earlier negative in the group is marked
-`is_flaky_recovery: true` in run evidence. Additional reruns in that group do
-not increase the count or receive the marker. Thus a
-failure-success-failure-success sequence contributes and marks only its first
-recovery. A success followed by a later negative attempt has no effect on the
-already-counted group.
+グループ内で、先行する失敗側attemptを初めて回復したsuccessだけに `is_flaky_recovery: true` を付けます。それ以降のrerunは件数を増やさず、印も付きません。たとえばfailure → success → failure → successという列は、最初のrecoveryだけを1件として数えます。successの後にnegative attemptがあっても、すでに数えたグループには影響しません。
 
-The repository's flakiness ratio used by the score is:
+スコアで使うリポジトリのflakiness割合は次のとおりです。
 
 ```text
 min(flaky_recoveries / negative_runs, 1)
 ```
 
-When `negative_runs` is zero, this ratio is `0`.
+`negative_runs` が0なら割合は0です。
 
-## Mean time to recovery (MTTR)
+## 平均復旧時間（MTTR）
 
-Runs are grouped by this exact failure-episode key:
+runを、次のfailure episode keyでグループ化します。
 
 ```text
 repository
-+ (workflow_id when non-zero, otherwise workflow_name)
-+ event
-+ head_branch
+  + (workflow_id != 0 ? workflow_id : workflow_name)
+  + event
+  + head_branch
 ```
 
-They are then ordered chronologically by completion time, run ID, and attempt.
-A failure episode starts at the first negative eligible run after a success (or
-at the first observed run) and continues through consecutive negative eligible
-runs. The next success for the same key closes the episode:
+各グループを、完了時刻、run ID、attemptの順で時系列に並べます。failure episodeは、successの後に現れた最初のnegative eligible run、または観測上最初のnegative eligible runから始まり、連続するnegative eligible runを含みます。同じkeyの次のsuccessがepisodeを閉じます。
 
 ```text
 episode_recovery_seconds = successful_run_time - first_negative_run_time
 ```
 
-MTTR is the arithmetic mean of all closed episode recovery values in the
-snapshot. A still-open failure episode is not assigned an invented recovery
-time. `open_failure_episodes` is the number of keyed groups that end with such
-an episode. `mttr_seconds` is `null` when no observed episode has a later
-successful run.
+MTTR（Mean Time To Recovery、平均復旧時間）は、スナップショット内で閉じたすべてのepisodeについて、この回復秒数を算術平均したものです。開いたままのfailure episodeに架空の回復時間は割り当てません。`open_failure_episodes` は、開いたepisodeで終わるkeyごとのグループ数です。観測したepisodeに後続successが1つもなければ `mttr_seconds` は `null` です。
 
-The implementation uses run completion timestamps consistently for episode
-ordering and recovery duration. Timestamp ties use a stable run identifier so
-the result is deterministic. A success on an unrelated pull-request branch or
-trigger type never closes another group's failure episode.
+実装は、episodeの並べ替えと回復時間の両方でrunの完了timestampを使います。同時刻の場合は安定したrun IDで順序を決め、入力が同じなら結果も同じになるようにします。別のpull request branchやtrigger typeのsuccessが、他のグループにあるfailure episodeを閉じることはありません。
 
-## Latest eligible state
+## 最新のeligible状態
 
-`latest_eligible_conclusion` and the repository object's
-`latest_completed_at` describe the same newest eligible attempt. The conclusion
-is nullable when none exists, and the timestamp is nullable when that attempt
-has no normalized completion time. This is a metric diagnostic, not a
-collection-freshness timestamp; the similarly named field under
-`repository_collection` has a broader meaning documented in the API contract.
+`latest_eligible_conclusion` とリポジトリobject直下の `latest_completed_at` は、同じ最新eligible attemptを表します。対象がなければconclusionはnullです。そのattemptに正規化済みの完了時刻がなければtimestampもnullです。
 
-## Health score
+これは指標上の診断情報であり、収集の鮮度を示すtimestampではありません。`repository_collection` にある同名に近いfieldは、[API仕様](api-contract.md)で定義する、より広い意味を持ちます。
 
-Each repository receives an integer score in the inclusive range `0..100`:
+## ヘルススコア
+
+各リポジトリへ、`0..100` の整数スコアを付けます。
 
 ```text
 success_component = 70 * success_rate
@@ -147,38 +105,35 @@ queue_component   = 10 * (1 - min(p95_queue_seconds / 600, 1))
 score = round(success_component + flaky_component + queue_component)
 ```
 
-The API exposes those inputs as `score_breakdown`:
+APIは入力と配点内訳を `score_breakdown` で公開します。
 
 ```text
 success_points = success_component
 flaky_points   = flaky_component
 queue_points   = queue_component
-negative_runs = count of negative eligible runs
-eligible_runs = count of all eligible runs
+negative_runs = count(negative eligible runs)
+eligible_runs = count(all eligible runs)
 ```
 
-The three point fields are JSON numbers and are not separately rounded before
-the final score is calculated. The score is the rounded, `0..100`-clamped sum
-of those points. When there are no eligible runs, the score and every numeric
-field in `score_breakdown` are `0`.
+3つの配点fieldはJSON数値です。個別には丸めず、合計を計算した後でスコアを丸め、`0..100` の範囲に収めます。eligible runが0件なら、`score` と `score_breakdown` 内のすべての数値fieldは0です。
 
-The weights make the tradeoff explicit: success contributes 70%, recoveries
-that indicate rerun flakiness 20%, and p95 queue delay up to ten minutes 10%.
-A p95 queue of ten minutes or more contributes zero queue points.
+重みの意味は明示的です。
 
-The overall snapshot applies the same formula to the combined eligible runs,
-not an unweighted average of repository scores. This prevents a nearly empty
-repository from having the same influence as a busy one.
+- 成功率: 70%
+- rerunの不安定さを示すflaky recovery: 20%
+- 最大10分までのp95 queue待ち時間: 10%
 
-## Changing a metric
+p95 queueが10分以上なら、queueの配点は0です。
 
-A pull request that changes a formula, eligible conclusion, grouping key, or
-ordering rule must update all of the following together:
+スナップショット全体のスコアにも、結合したeligible runへ同じ式を適用します。リポジトリスコアの単純平均ではありません。runがほとんどないリポジトリと、run数が多いリポジトリへ同じ重みを与えないためです。
 
-1. Calculation tests and deterministic fixtures.
-2. This document.
-3. `docs/api-contract.md` if a field or nullability changes.
-4. Dashboard labels or explanations affected by the change.
+## 指標を変更するとき
 
-Historical values calculated by another formula must never be silently
-presented as comparable after persistence is introduced.
+計算式、eligible conclusion、グループ化key、並べ替え規則を変えるPRでは、次を同時に更新します。
+
+1. 計算テストと決定的なfixture
+2. この文書
+3. fieldまたはnullabilityが変わる場合は `docs/api-contract.md`
+4. 影響を受けるダッシュボードのラベルと説明
+
+永続化を導入した後、別の計算式で作った過去の値を、比較可能であるかのように黙って表示してはいけません。
