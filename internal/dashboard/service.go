@@ -3,6 +3,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -37,9 +38,15 @@ type Service struct {
 	runURLOrigin string
 	now          func() time.Time
 	mu           sync.Mutex
-	cachedAt     time.Time
-	cached       *Snapshot
+	cache        map[int]snapshotCacheEntry
 }
+
+type snapshotCacheEntry struct {
+	cachedAt time.Time
+	snapshot Snapshot
+}
+
+var errInvalidObservationWindowDays = errors.New("観測期間は 7、30、90 日のいずれかを指定してください")
 
 // NewService constructs a dashboard service.
 func NewService(collector Collector, repositories []string, source, runURLOrigin string, now func() time.Time) *Service {
@@ -52,28 +59,45 @@ func NewService(collector Collector, repositories []string, source, runURLOrigin
 		source:       source,
 		runURLOrigin: runURLOrigin,
 		now:          now,
+		cache:        make(map[int]snapshotCacheEntry),
 	}
 }
 
 // Snapshot collects all configured repositories. A repository error is isolated
-// to a warning so other repositories remain useful.
+// to a warning so other repositories remain useful. It retains the original
+// 90-day behavior for callers that do not select a window.
 func (service *Service) Snapshot(ctx context.Context) Snapshot {
+	return service.snapshotForDays(ctx, domain.DefaultObservationWindowDays)
+}
+
+// SnapshotForDays collects a supported 7, 30, or 90-day observation window.
+// Invalid selections fail before clocks, collectors, or caches are touched.
+func (service *Service) SnapshotForDays(ctx context.Context, days int) (Snapshot, error) {
+	if !domain.SupportedObservationWindowDays(days) {
+		return Snapshot{}, errInvalidObservationWindowDays
+	}
+	return service.snapshotForDays(ctx, days), nil
+}
+
+func (service *Service) snapshotForDays(ctx context.Context, days int) Snapshot {
 	// Holding this mutex through collection provides a small singleflight: one
 	// expensive GitHub refresh runs at a time, while concurrent/repeated local UI
-	// requests reuse the one-minute snapshot.
+	// requests reuse the one-minute snapshot. Cache entries are partitioned by
+	// observation window so one selection can never serve another's evidence.
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	rawStartedAt := service.now()
-	if service.cached != nil {
+	if cached, exists := service.cache[days]; exists {
 		// Keep raw clock values internally so production time.Time monotonic data
 		// participates in Sub. A negative age from a wall-clock-only test clock is
 		// a cache miss instead of pinning stale data until the clock catches up.
-		age := rawStartedAt.Sub(service.cachedAt)
+		age := rawStartedAt.Sub(cached.cachedAt)
 		if age >= 0 && age < snapshotCacheTTL {
-			return cloneSnapshot(*service.cached)
+			return cloneSnapshot(cached.snapshot)
 		}
 	}
 	startedAt := rawStartedAt.UTC()
+	window := domain.PreviousObservationWindowForDays(startedAt, days)
 
 	snapshot := Snapshot{
 		Source:               service.source,
@@ -83,13 +107,13 @@ func (service *Service) Snapshot(ctx context.Context) Snapshot {
 		Warnings:             make([]string, 0),
 		Collection: CollectionSnapshot{
 			StartedAt:              startedAt,
-			ObservationFrom:        domain.PreviousObservationWindow(startedAt).From,
-			ObservationTo:          startedAt,
+			ObservationFrom:        window.From,
+			ObservationTo:          window.To,
+			ObservationWindowDays:  days,
 			ConfiguredRepositories: len(service.repositories),
 			MaxRunsPerRepository:   max(service.collector.MaxRunsPerRepository(), 0),
 		},
 	}
-	window := domain.ObservationWindow{From: snapshot.Collection.ObservationFrom, To: snapshot.Collection.ObservationTo}
 	allRuns := make([]domain.WorkflowRun, 0)
 	for _, repository := range service.repositories {
 		result, err := service.collector.ListWorkflowRuns(ctx, repository, window)
@@ -122,9 +146,10 @@ func (service *Service) Snapshot(ctx context.Context) Snapshot {
 	snapshot.Collection.CompletedAt = completedAt
 	snapshot.Collection.CacheExpiresAt = completedAt.Add(snapshotCacheTTL)
 	if ctx.Err() == nil {
-		cached := cloneSnapshot(snapshot)
-		service.cached = &cached
-		service.cachedAt = rawCompletedAt
+		if service.cache == nil {
+			service.cache = make(map[int]snapshotCacheEntry)
+		}
+		service.cache[days] = snapshotCacheEntry{cachedAt: rawCompletedAt, snapshot: cloneSnapshot(snapshot)}
 	}
 	return cloneSnapshot(snapshot)
 }
@@ -148,6 +173,7 @@ type CollectionSnapshot struct {
 	CompletedAt            time.Time `json:"completed_at"`
 	ObservationFrom        time.Time `json:"observation_from"`
 	ObservationTo          time.Time `json:"observation_to"`
+	ObservationWindowDays  int       `json:"observation_window_days"`
 	ConfiguredRepositories int       `json:"configured_repositories"`
 	CompleteRepositories   int       `json:"complete_repositories"`
 	PartialRepositories    int       `json:"partial_repositories"`

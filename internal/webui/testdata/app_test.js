@@ -5,19 +5,30 @@ const {
   compareRepositories,
   eligibleP95Median,
   filterAndSortRepositories,
+  formatDate,
+  formatInteger,
   groupRunsByRetry,
   healthState,
+  localizeClientError,
+  localizeCollectionWarning,
   mergeRepositoryEvidence,
+  messages,
   normalizeCollection,
+  normalizeSearchQuery,
+  normalizeSearchText,
   overallHeadline,
   overallSummary,
+  repositoryLatestEvidence,
+  repositoryScoreBreakdown,
   runConclusion,
+  runTimingSeconds,
   runTimestampMilliseconds,
   readViewState,
   relativeAge,
   repositoryAttention,
   safeRunURL,
   timingMetric,
+  t,
   viewStateSearch,
   workflowRunLink
 } = require("../static/app.js");
@@ -91,7 +102,7 @@ assert.equal(
 
 assert.deepEqual(readViewState("?filter=flaky&q=Acme%2FWidgets&window=30"), {
   filter: "flaky",
-  query: "Acme/Widgets",
+  query: "acme/widgets",
   windowDays: "30"
 });
 assert.deepEqual(readViewState("?filter=unsupported&window=365"), {
@@ -102,6 +113,14 @@ assert.deepEqual(readViewState("?filter=unsupported&window=365"), {
 assert.equal(
   viewStateSearch({ filter: "failures", query: "acme/widgets", windowDays: "7" }),
   "filter=failures&q=acme%2Fwidgets&window=7"
+);
+assert.equal(normalizeSearchText(" \nＡＣＭＥ／Ｗｉｄｇｅｔｓ\n "), "acme/widgets");
+assert.equal(normalizeSearchQuery("　採用／ポートフォリオ　"), "採用/ポートフォリオ");
+assert.equal(Array.from(normalizeSearchQuery("全".repeat(121))).length, 120, "query limit is 120 Unicode code points");
+assert.equal(Array.from(normalizeSearchQuery("😀".repeat(121))).length, 120, "query limit must not split surrogate pairs");
+assert.equal(
+  viewStateSearch({ filter: "all", query: " ＡＣＭＥ／採用 ダッシュボード ", windowDays: "90", unknown: "exposed" }),
+  "q=acme%2F%E6%8E%A1%E7%94%A8+%E3%83%80%E3%83%83%E3%82%B7%E3%83%A5%E3%83%9C%E3%83%BC%E3%83%89&window=90"
 );
 
 const repositories = [
@@ -152,6 +171,12 @@ assert.deepEqual(
   ["acme/failed-run"],
   "repository search must be case-insensitive"
 );
+assert.deepEqual(
+  filterAndSortRepositories([{ full_name: "ＡＣＭＥ／採用ポートフォリオ", score: 80, total_runs: 1 }], "all", " acme/採用 ")
+    .map(function (repository) { return repository.full_name; }),
+  ["ＡＣＭＥ／採用ポートフォリオ"],
+  "repository search must normalize full-width path characters"
+);
 assert.equal(repositoryAttention(repositories[6]).needsAttention, true, "partial collection needs attention");
 assert.equal(repositoryAttention({ total_runs: 0, p95_duration_seconds: 999 }).slow, false, "no-data repositories are not slow");
 assert.equal(compareRepositories(
@@ -175,6 +200,18 @@ assert.equal(merged[0].runs.length, 20, "repository evidence is bounded to 20 ru
 assert.equal(merged[1]._evidencePlaceholder, true);
 assert.equal(merged[1].collection_status, "failed");
 assert.equal(merged[2].total_runs, 3);
+
+assert.deepEqual(repositoryLatestEvidence({ latest_completed_at: "2026-08-24T10:00:00Z", _collection: { latest_completed_at: "2026-08-24T10:01:00Z" } }), {
+  label: "最新の集計対象run",
+  value: "2026-08-24T10:00:00Z"
+});
+assert.deepEqual(repositoryLatestEvidence({ _collection: { latest_completed_at: "2026-08-24T10:01:00Z" } }), {
+  label: "最新の完了run",
+  value: "2026-08-24T10:01:00Z"
+});
+assert.equal(repositoryScoreBreakdown({ collection_status: "failed", score_breakdown: { success_points: 0 } }), null);
+assert.equal(repositoryScoreBreakdown({ _evidencePlaceholder: true, score_breakdown: { success_points: 0 } }), null);
+assert.deepEqual(repositoryScoreBreakdown({ collection_status: "complete", score_breakdown: { success_points: 42 } }), { success_points: 42 });
 
 assert.deepEqual(normalizeCollection({
   generated_at: "2026-08-24T10:00:00Z",
@@ -203,8 +240,9 @@ assert.deepEqual(normalizeCollection({
   maxRuns: 100,
   cacheExpiresAt: "2026-08-24T10:05:00Z"
 });
-assert.equal(relativeAge("2026-08-24T10:01:00Z", "2026-08-24T10:00:00Z"), "Collected just now");
-assert.equal(relativeAge("2026-08-24T09:30:00Z", "2026-08-24T10:00:00Z"), "Collected 30m ago");
+assert.equal(relativeAge("2026-08-24T10:01:00Z", "2026-08-24T10:00:00Z"), "たった今、収集しました");
+assert.equal(relativeAge("2026-08-24T09:30:00Z", "2026-08-24T10:00:00Z"), "30分前に収集");
+assert.equal(relativeAge("2026-08-24T09:30:00", "2026-08-24T10:00:00Z"), "収集時刻を確認できません");
 
 const retryGroups = groupRunsByRetry([
   { run_id: "90071992547409931234", attempt: 2, conclusion: "success" },
@@ -215,15 +253,15 @@ assert.equal(retryGroups.length, 2);
 assert.deepEqual(retryGroups[0].runs.map(function (run) { return run.attempt; }), [1, 2]);
 assert.equal(groupRunsByRetry(manyRuns).reduce(function (count, group) { return count + group.runs.length; }, 0), 20);
 
-assert.deepEqual(healthState(0, 0), { key: "neutral", label: "No data" });
-assert.deepEqual(healthState(0, 1), { key: "critical", label: "Needs attention" });
-assert.deepEqual(healthState(91, 10), { key: "stable", label: "Strong" });
-assert.equal(overallHeadline(0), "Waiting for the first workflow pulse.");
-assert.equal(overallHeadline(1), "Your delivery system has a pulse.");
+assert.deepEqual(healthState(0, 0), { key: "neutral", label: "データなし" });
+assert.deepEqual(healthState(0, 1), { key: "critical", label: "対応が必要" });
+assert.deepEqual(healthState(91, 10), { key: "stable", label: "良好" });
+assert.equal(overallHeadline(0), "最初の workflow run を待っています。");
+assert.equal(overallHeadline(1), "デリバリーの状態を確認できます。");
 
 const emptySummary = overallSummary(0, 3, "neutral");
-assert.match(emptySummary, /No eligible workflow runs/);
-assert.doesNotMatch(emptySummary, /failures|disrupt/i);
+assert.match(emptySummary, /対象となる workflow run/);
+assert.doesNotMatch(emptySummary, /失敗がデリバリーを妨げています/);
 
 assert.equal(eligibleP95Median([
   { total_runs: 0, p95_duration_seconds: 0 },
@@ -243,3 +281,52 @@ assert.equal(runTimestampMilliseconds({ started_at: "2026-08-24T09:59:00Z" }), D
 assert.equal(runTimestampMilliseconds({ created_at: "2026-08-24T09:58:00Z" }), Date.parse("2026-08-24T09:58:00Z"));
 assert.equal(runTimestampMilliseconds({ completed_at: null, started_at: null, created_at: null }), null);
 assert.equal(runTimestampMilliseconds({ completed_at: "invalid" }), null);
+assert.equal(runTimingSeconds({ started_at: "2026-08-24T09:59:00Z", completed_at: "2026-08-24T10:00:00Z", duration_seconds: 60 }, "started_at", "completed_at", "duration_seconds"), 60);
+assert.equal(runTimingSeconds({ started_at: null, completed_at: "2026-08-24T10:00:00Z", duration_seconds: 0 }, "started_at", "completed_at", "duration_seconds"), null);
+assert.equal(runTimingSeconds({ created_at: "2026-08-24T09:58:00Z", started_at: null, queue_seconds: 0 }, "created_at", "started_at", "queue_seconds"), null);
+
+const jstDate = formatDate("2026-08-24T10:00:00Z");
+assert.match(jstDate, /^2026\/08\/24\(.+\) 19:00:00（JST・日本標準時）$/, "UTC timestamps must be rendered in an explicit JST display");
+assert.equal(formatDate("2026-08-24T19:00:00+09:00"), jstDate, "equivalent offsets must render identically");
+assert.equal(formatDate("2026-08-24T19:00:00"), "時刻不明", "timezone-less timestamps must never be rendered ambiguously");
+assert.equal(formatDate("not-a-date"), "時刻不明");
+assert.equal(formatInteger(12345), "12,345", "numbers use ja-JP formatting");
+
+assert.equal(localizeClientError(new TypeError("Failed to fetch")), "API から利用可能な応答を受け取れませんでした。");
+assert.equal(localizeClientError(new Error("スナップショットを取得できません。")), "スナップショットを取得できません。");
+assert.equal(
+  localizeCollectionWarning("owner/repo: rate limited"),
+  "owner/repo: GitHub APIのレート制限に達したため、収集を完了できませんでした。"
+);
+assert.equal(
+  localizeCollectionWarning("owner/repo: attempt request limit reached"),
+  "owner/repo: attempt の追加取得上限に達したため、一部の証拠のみ表示しています。"
+);
+assert.equal(
+  localizeCollectionWarning("owner/repo: collection reached the 300-run repository limit"),
+  "owner/repo: 収集上限の300件に達したため、一部の証拠のみ表示しています。"
+);
+assert.equal(
+  localizeCollectionWarning("owner/repo: opaque backend failure"),
+  "owner/repo: 収集中にエラーが発生しました。詳細はサーバーログを確認してください。",
+  "unknown backend English must not leak into user-facing copy"
+);
+
+const technicalOnlyMessages = new Set([
+  "attempt",
+  "factRunID",
+  "factWorkflowID",
+  "flakyRecovery",
+  "percentilesShort",
+  "runGroup",
+  "workflowFallback"
+]);
+Object.entries(messages).forEach(function ([key, value]) {
+  assert.equal(typeof value, "string", "message catalog values must be strings: " + key);
+  assert.ok(value.length > 0, "message catalog values must not be empty: " + key);
+  if (!technicalOnlyMessages.has(key)) {
+    assert.match(value, /[ぁ-んァ-ヶ一-龠]/u, "non-technical user-facing message must contain natural Japanese: " + key);
+  }
+});
+assert.equal(t("missing.translation.key"), "表示文言を取得できません。", "missing translation keys must never be exposed");
+assert.equal(t("repositoryCount", { count: 12 }), "12 リポジトリ");

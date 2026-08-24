@@ -20,7 +20,7 @@
   --radius-lg: 24px;
   --radius-md: 16px;
   --radius-sm: 10px;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Noto Sans JP", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   font-synthesis: none;
 }
 
@@ -42,6 +42,31 @@ body {
     radial-gradient(circle at 18% -10%, rgba(51, 197, 139, 0.12), transparent 31rem),
     radial-gradient(circle at 90% 14%, rgba(67, 125, 108, 0.12), transparent 28rem),
     linear-gradient(180deg, #08130f 0, var(--canvas) 38rem);
+  line-break: strict;
+  word-break: normal;
+}
+
+p,
+h1,
+h2,
+h3,
+h4,
+h5,
+button,
+label,
+summary,
+dt,
+dd,
+.eyebrow,
+.filter-results,
+.coverage-note,
+.synthetic-link-note {
+  overflow-wrap: anywhere;
+}
+
+abbr[title] {
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 0.18em;
 }
 
 body::before {
@@ -279,7 +304,7 @@ main {
   background: rgba(82, 25, 28, 0.2);
 }
 
-.state-panel--error h1 {
+.state-panel--error h2 {
   margin: 8px 0;
   font-size: clamp(1.4rem, 4vw, 2rem);
 }
@@ -356,7 +381,7 @@ main {
   text-transform: uppercase;
 }
 
-.hero h1 {
+.hero h2 {
   max-width: 680px;
   margin: 12px 0 14px;
   font-size: clamp(2.4rem, 5.3vw, 4.9rem);
@@ -1205,11 +1230,17 @@ progress::-moz-progress-bar {
   white-space: nowrap;
 }
 
+.filter-help,
 .filter-results {
   grid-column: 1 / -1;
   margin: 1px 0 0;
   color: var(--subtle);
   font-size: 0.68rem;
+}
+
+.filter-help {
+  margin-bottom: -5px;
+  line-height: 1.55;
 }
 
 .repo-row--failed {
@@ -1251,9 +1282,8 @@ progress::-moz-progress-bar {
 .repo-name-copy strong,
 .repo-name-copy small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .repo-name-copy strong {
@@ -1657,10 +1687,10 @@ progress::-moz-progress-bar {
     text-transform: uppercase;
   }
 
-  .repo-cell--health::before { content: "Health"; }
-  .repo-cell--runs::before { content: "Runs"; }
-  .repo-cell--duration::before { content: "Duration p50 / p95"; }
-  .repo-cell--queue::before { content: "Queue p50 / p95"; }
+  .repo-cell--health::before { content: "健全性"; }
+  .repo-cell--runs::before { content: "run数"; }
+  .repo-cell--duration::before { content: "実行時間 p50 / p95"; }
+  .repo-cell--queue::before { content: "待機時間 p50 / p95"; }
   .repo-cell--mttr::before { content: "MTTR"; }
 
   .latest-runs-cell {
@@ -1761,7 +1791,7 @@ progress::-moz-progress-bar {
     border-radius: 22px;
   }
 
-  .hero h1 {
+  .hero h2 {
     font-size: clamp(2.25rem, 13vw, 3.5rem);
   }
 

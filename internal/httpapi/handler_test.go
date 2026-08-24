@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestDashboardContract(t *testing.T) {
 	if got.Collection.ConfiguredRepositories != 1 || got.Collection.CompleteRepositories != 1 || got.Collection.PartialRepositories != 0 || got.Collection.FailedRepositories != 0 || got.Collection.MaxRunsPerRepository != 300 {
 		t.Fatalf("collection = %#v", got.Collection)
 	}
-	if !got.Collection.ObservationFrom.Equal(got.Collection.ObservationTo.Add(-domain.ObservationPeriod)) || !got.Collection.StartedAt.Equal(got.Collection.ObservationTo) || !got.Collection.CompletedAt.Equal(got.GeneratedAt) || !got.Collection.CacheExpiresAt.Equal(got.Collection.CompletedAt.Add(time.Minute)) {
+	if got.Collection.ObservationWindowDays != domain.DefaultObservationWindowDays || !got.Collection.ObservationFrom.Equal(got.Collection.ObservationTo.Add(-domain.ObservationPeriod)) || !got.Collection.StartedAt.Equal(got.Collection.ObservationTo) || !got.Collection.CompletedAt.Equal(got.GeneratedAt) || !got.Collection.CacheExpiresAt.Equal(got.Collection.CompletedAt.Add(time.Minute)) {
 		t.Fatalf("collection times = %#v", got.Collection)
 	}
 	if len(got.RepositoryCollection) != 1 || got.RepositoryCollection[0].Status != dashboard.CollectionStatusComplete || got.RepositoryCollection[0].ListedRuns != 1 || got.RepositoryCollection[0].EligibleRuns != 1 || got.RepositoryCollection[0].LatestCompletedAt == nil || got.RepositoryCollection[0].Warning != nil {
@@ -73,6 +74,99 @@ func TestDashboardContract(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"warning":null`) || !strings.Contains(response.Body.String(), `"repository_collection":[`) {
 		t.Fatalf("JSON null/array shape = %s", response.Body.String())
+	}
+}
+
+func TestDashboardSelectedObservationWindows(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	collector := &recordingCollector{}
+	clockCalls := 0
+	service := dashboard.NewService(collector, []string{"owner/repo"}, "fixture", "https://github.com", func() time.Time {
+		clockCalls++
+		return now
+	})
+	handler := NewHandler(service, nil)
+	for _, days := range []int{7, 30, 90} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard?window_days="+strconv.Itoa(days), nil)
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("window_days=%d status = %d, body = %s", days, response.Code, response.Body.String())
+		}
+		var got dashboard.Snapshot
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		wantFrom := now.Add(-time.Duration(days) * 24 * time.Hour)
+		if got.Collection.ObservationWindowDays != days || got.Collection.ObservationFrom != wantFrom || got.Collection.ObservationTo != now {
+			t.Errorf("window_days=%d collection = %#v", days, got.Collection)
+		}
+	}
+	if collector.calls != 3 || len(collector.windows) != 3 || clockCalls != 6 {
+		t.Fatalf("collector calls/windows/clock = %d/%#v/%d", collector.calls, collector.windows, clockCalls)
+	}
+	for index, days := range []int{7, 30, 90} {
+		if got := collector.windows[index]; got.From != now.Add(-time.Duration(days)*24*time.Hour) || got.To != now {
+			t.Errorf("collector window %d = %#v", days, got)
+		}
+	}
+}
+
+func TestDashboardRejectsInvalidQueriesBeforeCollection(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	collector := &recordingCollector{}
+	clockCalls := 0
+	service := dashboard.NewService(collector, []string{"owner/repo"}, "fixture", "https://github.com", func() time.Time {
+		clockCalls++
+		return now
+	})
+	handler := NewHandler(service, nil)
+	tests := []struct {
+		name       string
+		rawQuery   string
+		forceQuery bool
+		want       error
+	}{
+		{name: "bare query marker", forceQuery: true, want: errEmptyDashboardQuery},
+		{name: "unknown", rawQuery: "secret_token=should-not-appear", want: errUnknownDashboardQuery},
+		{name: "unknown alongside selection", rawQuery: "window_days=7&other=x", want: errUnknownDashboardQuery},
+		{name: "duplicate", rawQuery: "window_days=7&window_days=7", want: errDuplicateWindowDays},
+		{name: "empty", rawQuery: "window_days=", want: errEmptyWindowDays},
+		{name: "empty without equals", rawQuery: "window_days", want: errEmptyWindowDays},
+		{name: "non-integer", rawQuery: "window_days=seven", want: errNonIntegerWindowDays},
+		{name: "decimal", rawQuery: "window_days=7.0", want: errNonIntegerWindowDays},
+		{name: "unsupported", rawQuery: "window_days=8", want: errUnsupportedWindowDays},
+		{name: "leading zero", rawQuery: "window_days=07", want: errUnsupportedWindowDays},
+		{name: "explicit plus", rawQuery: "window_days=%2B7", want: errUnsupportedWindowDays},
+		{name: "malformed escape", rawQuery: "window_days=%zz", want: errInvalidDashboardQuery},
+		{name: "semicolon separator", rawQuery: "window_days=7;other=x", want: errInvalidDashboardQuery},
+		{name: "trailing separator", rawQuery: "window_days=7&", want: errInvalidDashboardQuery},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+			request.URL.RawQuery = test.rawQuery
+			request.URL.ForceQuery = test.forceQuery
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest || response.Header().Get("Content-Type") != "application/json; charset=utf-8" || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("response = %d %#v %s", response.Code, response.Header(), response.Body.String())
+			}
+			var payload errorResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Error != test.want.Error() || strings.Contains(payload.Error, "should-not-appear") {
+				t.Fatalf("error = %q, want %q", payload.Error, test.want)
+			}
+		})
+	}
+	if collector.calls != 0 || len(collector.windows) != 0 || clockCalls != 0 {
+		t.Fatalf("invalid requests reached service/collector: clock=%d calls=%d windows=%#v", clockCalls, collector.calls, collector.windows)
 	}
 }
 
@@ -203,6 +297,22 @@ func (collector singleRunCollector) ListWorkflowRuns(ctx context.Context, _ stri
 }
 
 func (collector singleRunCollector) MaxRunsPerRepository() int { return 300 }
+
+type recordingCollector struct {
+	calls   int
+	windows []domain.ObservationWindow
+}
+
+func (collector *recordingCollector) ListWorkflowRuns(ctx context.Context, _ string, window domain.ObservationWindow) (domain.CollectionResult, error) {
+	collector.calls++
+	collector.windows = append(collector.windows, window)
+	if err := ctx.Err(); err != nil {
+		return domain.CollectionResult{Runs: []domain.WorkflowRun{}}, err
+	}
+	return domain.CollectionResult{Runs: []domain.WorkflowRun{}}, nil
+}
+
+func (collector *recordingCollector) MaxRunsPerRepository() int { return 300 }
 
 func TestJSONDoesNotEscapeOrdinaryURLsUnexpectedly(t *testing.T) {
 	t.Parallel()

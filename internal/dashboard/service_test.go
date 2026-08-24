@@ -164,14 +164,143 @@ func TestSnapshotCollectionTimesAndObservationWindow(t *testing.T) {
 	if !got.Collection.ObservationTo.Equal(wantStarted) || !got.Collection.ObservationFrom.Equal(wantStarted.Add(-domain.ObservationPeriod)) {
 		t.Fatalf("observation = %v..%v", got.Collection.ObservationFrom, got.Collection.ObservationTo)
 	}
-	if !got.Collection.CacheExpiresAt.Equal(completed.UTC().Add(snapshotCacheTTL)) || got.Collection.MaxRunsPerRepository != 123 {
+	if got.Collection.ObservationWindowDays != domain.DefaultObservationWindowDays || !got.Collection.CacheExpiresAt.Equal(completed.UTC().Add(snapshotCacheTTL)) || got.Collection.MaxRunsPerRepository != 123 {
 		t.Fatalf("cache/max = %v/%d", got.Collection.CacheExpiresAt, got.Collection.MaxRunsPerRepository)
 	}
-	if service.cachedAt != completed || service.cachedAt == completed.UTC() {
-		t.Fatalf("cachedAt = %#v, want unmodified raw completion %#v", service.cachedAt, completed)
+	cached := service.cache[domain.DefaultObservationWindowDays]
+	if cached.cachedAt != completed || cached.cachedAt == completed.UTC() {
+		t.Fatalf("cachedAt = %#v, want unmodified raw completion %#v", cached.cachedAt, completed)
 	}
 	if len(collector.windows) != 2 || collector.windows[0] != collector.windows[1] || collector.windows[0].To != got.Collection.ObservationTo || collector.windows[0].From != got.Collection.ObservationFrom {
 		t.Fatalf("collector windows = %#v", collector.windows)
+	}
+}
+
+func TestSnapshotForDaysPassesSelectedHalfOpenWindowToCollector(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.FixedZone("JST", 9*60*60))
+	for _, days := range []int{7, 30, 90} {
+		days := days
+		t.Run(fmt.Sprintf("%d_days", days), func(t *testing.T) {
+			t.Parallel()
+			collector := &stubCollector{runs: map[string][]domain.WorkflowRun{"owner/repo": nil}}
+			service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time { return now })
+
+			got, err := service.SnapshotForDays(context.Background(), days)
+			if err != nil {
+				t.Fatalf("SnapshotForDays() error = %v", err)
+			}
+			wantTo := now.UTC()
+			wantFrom := wantTo.Add(-time.Duration(days) * 24 * time.Hour)
+			if got.Collection.ObservationWindowDays != days || got.Collection.ObservationFrom != wantFrom || got.Collection.ObservationTo != wantTo {
+				t.Fatalf("collection window = %#v, want %d [%v,%v)", got.Collection, days, wantFrom, wantTo)
+			}
+			if len(collector.windows) != 1 || collector.windows[0] != (domain.ObservationWindow{From: wantFrom, To: wantTo}) {
+				t.Fatalf("collector windows = %#v", collector.windows)
+			}
+		})
+	}
+}
+
+func TestSnapshotForDaysRejectsInvalidWindowBeforeCollection(t *testing.T) {
+	t.Parallel()
+
+	collector := &countingCollector{}
+	var clockCalls atomic.Int32
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time {
+		clockCalls.Add(1)
+		return time.Now()
+	})
+	for _, days := range []int{-1, 0, 6, 8, 31, 89, 91} {
+		if got, err := service.SnapshotForDays(context.Background(), days); !errors.Is(err, errInvalidObservationWindowDays) || !reflect.DeepEqual(got, Snapshot{}) {
+			t.Errorf("SnapshotForDays(%d) = %#v, %v", days, got, err)
+		}
+	}
+	if collector.calls.Load() != 0 || clockCalls.Load() != 0 || len(service.cache) != 0 {
+		t.Fatalf("invalid windows touched runtime state: collector=%d clock=%d cache=%#v", collector.calls.Load(), clockCalls.Load(), service.cache)
+	}
+}
+
+func TestSnapshotCacheIsPartitionedByWindowAndDefaultSharesNinetyDayEntry(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	collector := &stubCollector{runs: map[string][]domain.WorkflowRun{
+		"owner/repo": {dashboardRun("owner/repo", 1, domain.ConclusionSuccess, base.Add(-time.Hour))},
+	}}
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time { return base })
+
+	seven, err := service.SnapshotForDays(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seven.Collection.ObservationFrom = time.Time{}
+	seven.Repositories[0].Runs[0].Status = "mutated"
+	sevenCached, err := service.SnapshotForDays(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirty, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ninety := service.Snapshot(context.Background())
+	ninetyCached, err := service.SnapshotForDays(context.Background(), 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(collector.calls) != 3 || len(service.cache) != 3 {
+		t.Fatalf("collections/cache entries = %d/%d, want 3/3", len(collector.calls), len(service.cache))
+	}
+	if sevenCached.Collection.ObservationWindowDays != 7 || sevenCached.Collection.ObservationFrom != base.Add(-7*24*time.Hour) || sevenCached.Repositories[0].Runs[0].Status != domain.ConclusionSuccess {
+		t.Fatalf("seven-day cached snapshot = %#v", sevenCached)
+	}
+	if thirty.Collection.ObservationWindowDays != 30 || ninety.Collection.ObservationWindowDays != 90 || ninetyCached.Collection != ninety.Collection {
+		t.Fatalf("partitioned windows = 30:%#v 90:%#v cached90:%#v", thirty.Collection, ninety.Collection, ninetyCached.Collection)
+	}
+	for index, days := range []int{7, 30, 90} {
+		window := collector.windows[index]
+		if window.To != base || window.From != base.Add(-time.Duration(days)*24*time.Hour) {
+			t.Errorf("collector window %d = %#v", index, window)
+		}
+	}
+}
+
+func TestSnapshotCacheTTLExpiresEachWindowFromItsOwnCompletion(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	now := base
+	collector := &stubCollector{runs: map[string][]domain.WorkflowRun{"owner/repo": nil}}
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time { return now })
+	seven, err := service.SnapshotForDays(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(30 * time.Second)
+	thirty, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(snapshotCacheTTL)
+	sevenRefreshed, err := service.SnapshotForDays(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirtyCached, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(collector.calls) != 3 {
+		t.Fatalf("collector calls = %d, want initial 7/30 plus refreshed 7", len(collector.calls))
+	}
+	if seven.Collection.CompletedAt != base || sevenRefreshed.Collection.CompletedAt != base.Add(snapshotCacheTTL) {
+		t.Fatalf("seven-day completion times = %v/%v", seven.Collection.CompletedAt, sevenRefreshed.Collection.CompletedAt)
+	}
+	if thirtyCached.Collection != thirty.Collection || thirtyCached.Collection.CompletedAt != base.Add(30*time.Second) {
+		t.Fatalf("thirty-day cache timestamps changed: initial=%#v cached=%#v", thirty.Collection, thirtyCached.Collection)
 	}
 }
 
@@ -408,9 +537,13 @@ func TestSnapshotCachesRepeatedAndConcurrentCollections(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			<-start
-			snapshot := service.Snapshot(context.Background())
-			if snapshot.Overall.TotalRuns != 1 {
-				t.Errorf("TotalRuns = %d, want 1", snapshot.Overall.TotalRuns)
+			snapshot, err := service.SnapshotForDays(context.Background(), 7)
+			if err != nil {
+				t.Errorf("SnapshotForDays() error = %v", err)
+				return
+			}
+			if snapshot.Overall.TotalRuns != 1 || snapshot.Collection.ObservationWindowDays != 7 {
+				t.Errorf("snapshot = %#v, want one run over seven days", snapshot)
 			}
 		}()
 	}
@@ -418,6 +551,30 @@ func TestSnapshotCachesRepeatedAndConcurrentCollections(t *testing.T) {
 	wait.Wait()
 	if got := collector.calls.Load(); got != 1 {
 		t.Fatalf("collector calls = %d, want 1", got)
+	}
+}
+
+func TestCancelledSelectedWindowIsNotCached(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	collector := &countingCollector{run: dashboardRun("owner/repo", 1, domain.ConclusionSuccess, base)}
+	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", func() time.Time { return base })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	first, err := service.SnapshotForDays(ctx, 30)
+	if err != nil {
+		t.Fatalf("SnapshotForDays() selection error = %v", err)
+	}
+	if first.Collection.ObservationWindowDays != 30 || len(service.cache) != 0 {
+		t.Fatalf("cancelled snapshot/cache = %#v / %#v", first.Collection, service.cache)
+	}
+	second, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if collector.calls.Load() != 2 || second.Overall.TotalRuns != 1 || len(service.cache) != 1 {
+		t.Fatalf("post-cancel refresh = calls:%d snapshot:%#v cache:%#v", collector.calls.Load(), second, service.cache)
 	}
 }
 
@@ -490,12 +647,18 @@ func TestSnapshotTreatsBackwardClockAsCacheMiss(t *testing.T) {
 	}}
 	service := NewService(collector, []string{"owner/repo"}, "github", "https://github.com", clock.Now)
 
-	first := service.Snapshot(context.Background())
-	second := service.Snapshot(context.Background())
+	first, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.SnapshotForDays(context.Background(), 30)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(collector.calls) != 2 {
 		t.Fatalf("clock skew caused %d collections, want 2", len(collector.calls))
 	}
-	if first.Collection.CompletedAt != base || first.Collection.CacheExpiresAt != base.Add(snapshotCacheTTL) {
+	if first.Collection.ObservationWindowDays != 30 || first.Collection.CompletedAt != base || first.Collection.CacheExpiresAt != base.Add(snapshotCacheTTL) {
 		t.Fatalf("clamped completion = %#v", first.Collection)
 	}
 	if second.Collection.StartedAt != base.Add(-2*time.Minute) || second.Collection.CompletedAt != base.Add(-2*time.Minute) || second.GeneratedAt != base.Add(-2*time.Minute) {
