@@ -33,40 +33,68 @@ Returns the current reliability snapshot:
     {
       "full_name": "akaitigo/open-pos",
       "status": "complete",
-      "listed_runs": 20,
-      "eligible_runs": 20,
+      "listed_runs": 2,
+      "eligible_runs": 1,
       "truncated": false,
-      "latest_completed_at": "2026-08-24T09:53:10Z",
+      "latest_completed_at": "2026-08-24T09:55:00Z",
       "warning": null
     }
   ],
   "overall": {
-    "score": 88,
-    "total_runs": 42,
-    "success_rate": 0.9048,
-    "flaky_recoveries": 2
+    "score": 30,
+    "total_runs": 1,
+    "success_rate": 0,
+    "flaky_recoveries": 0,
+    "score_breakdown": {
+      "success_points": 0,
+      "flaky_points": 20,
+      "queue_points": 9.833333333333334,
+      "negative_runs": 1,
+      "eligible_runs": 1
+    }
   },
   "repositories": [
     {
       "full_name": "akaitigo/open-pos",
-      "score": 91,
-      "total_runs": 20,
-      "successful_runs": 18,
-      "failed_runs": 2,
-      "success_rate": 0.9,
-      "p50_duration_seconds": 180,
-      "p95_duration_seconds": 420,
-      "p50_queue_seconds": 8,
-      "p95_queue_seconds": 26,
-      "flaky_recoveries": 1,
-      "mttr_seconds": 780,
+      "score": 30,
+      "score_breakdown": {
+        "success_points": 0,
+        "flaky_points": 20,
+        "queue_points": 9.833333333333334,
+        "negative_runs": 1,
+        "eligible_runs": 1
+      },
+      "total_runs": 1,
+      "successful_runs": 0,
+      "failed_runs": 1,
+      "success_rate": 0,
+      "p50_duration_seconds": 190,
+      "p95_duration_seconds": 190,
+      "p50_queue_seconds": 10,
+      "p95_queue_seconds": 10,
+      "flaky_recoveries": 0,
+      "mttr_seconds": null,
+      "latest_eligible_conclusion": "failure",
+      "latest_completed_at": "2026-08-24T09:53:10Z",
+      "open_failure_episodes": 1,
       "runs": [
         {
+          "run_id": "123456789012345678",
+          "workflow_id": "98765432101234567",
+          "attempt": 2,
           "workflow_name": "CI",
-          "status": "success",
+          "conclusion": "failure",
+          "status": "failure",
+          "event": "push",
+          "head_branch": "main",
+          "head_sha": "abc1234",
+          "created_at": "2026-08-24T09:49:50Z",
           "started_at": "2026-08-24T09:50:00Z",
+          "completed_at": "2026-08-24T09:53:10Z",
+          "queue_seconds": 10,
           "duration_seconds": 190,
-          "url": "https://github.com/akaitigo/open-pos/actions/runs/1"
+          "is_flaky_recovery": false,
+          "url": "https://github.com/akaitigo/open-pos/actions/runs/123456789012345678/attempts/2"
         }
       ]
     }
@@ -99,10 +127,11 @@ Returns the current reliability snapshot:
 - `truncated` is true only when a configured list cap was reached while the
   upstream response indicated that another page remained. It is independent of
   partial attempt expansion, which is reported by status and warning.
-- `latest_completed_at` is the newest normalized completed attempt, including a
-  neutral conclusion, and is `null` when none was observed. Eligibility remains
-  a separate metric-coverage count. `warning` is `null` for complete collection
-  and a redacted message otherwise.
+- `repository_collection[].latest_completed_at` is the newest normalized
+  completed attempt used as collection-coverage evidence. It can therefore
+  refer to a neutral or skipped attempt and is `null` when no completed attempt
+  was observed. `warning` is `null` for complete collection and a redacted
+  message otherwise.
 - `cache_expires_at` is based on collection completion. Serving a cached
   snapshot must not advance any collection timestamp.
 - `run_url_origin` is the exact HTTPS origin against which the browser validates
@@ -114,8 +143,71 @@ Returns the current reliability snapshot:
 - When a bounded attempt expansion returns accurate partial evidence, that
   repository remains present and the omitted evidence is called out in
   `warnings`; inaccurate list-only rerun timestamps are never substituted.
-- `runs` is newest first and bounded to the 20 most recent eligible completed
-  runs. Neutral, skipped, queued, and in-progress runs are omitted.
+
+### Scores and repository diagnostics
+
+- `score_breakdown` is present under both `overall` and every repository. Its
+  `success_points`, `flaky_points`, and `queue_points` are the unrounded point
+  contributions; `negative_runs` and `eligible_runs` expose their count inputs.
+  `score` is the rounded, clamped sum of the three point fields. All five fields
+  and the score are zero when there are no eligible runs.
+- `repositories[].latest_eligible_conclusion` and
+  `repositories[].latest_completed_at` always describe the same newest eligible
+  attempt. The conclusion is `null` when no eligible attempt exists; its
+  timestamp is also nullable when that attempt lacks a normalized completion
+  time. Unlike the collection field with the same short name, this diagnostic
+  excludes neutral, skipped, queued, and in-progress runs.
+- `open_failure_episodes` counts failure-episode keys whose observed history
+  ends without a later eligible success. It does not invent an MTTR value for
+  those episodes.
+- The dashboard performs one `metrics.Analyze` calculation for the combined
+  snapshot and one for each repository; fields within a scope are not assembled
+  from independently recalculated subsets. See [Metric definitions](metrics.md)
+  for the exact calculation and grouping rules.
+
+### Run evidence
+
+`repositories[].runs` contains at most 20 eligible completed attempts. It is
+newest first by `completed_at` descending (missing timestamps last), numeric
+`run_id` descending, then `attempt` descending. Remaining evidence fields
+provide a stable final tie-break, so input order cannot change the response.
+
+| Field | Semantics |
+| --- | --- |
+| `run_id` | GitHub workflow-run ID encoded as a JSON string. |
+| `workflow_id` | GitHub workflow-definition ID encoded as a JSON string. |
+| `attempt` | One-based run-attempt number. |
+| `workflow_name` | Upstream workflow display name. |
+| `conclusion` | Canonical eligible result such as `success` or `failure`. |
+| `status` | Deprecated compatibility alias; always equals `conclusion`. |
+| `event` | Trigger event, for example `push` or `pull_request`. |
+| `head_branch` | Upstream head branch. |
+| `head_sha` | First seven characters of the commit SHA, or the complete value when shorter. |
+| `created_at` | Nullable UTC creation timestamp. |
+| `started_at` | Nullable UTC attempt-start timestamp. |
+| `completed_at` | Nullable UTC completion timestamp. |
+| `queue_seconds` | Non-negative seconds from creation to start. |
+| `duration_seconds` | Non-negative seconds from start to completion. |
+| `is_flaky_recovery` | `true` only for the first successful attempt that recovers an earlier negative attempt with the same repository and `run_id`. |
+| `url` | Server-validated GitHub Actions run/attempt URL, or the empty string. |
+
+IDs are strings because GitHub identifiers can exceed JavaScript's safe integer
+range. Timestamp fields serialize as RFC 3339 UTC strings when present and
+`null` when the normalized value is missing. The `status` deprecation applies
+only to run evidence; collection `status` and `GET /healthz` remain canonical.
+
+The server retains a GitHub URL only when its HTTPS origin, repository, run ID,
+attempt path, and absence of credentials/query/fragment match the configured
+policy. The embedded browser independently validates `run_url_origin` and the
+Actions-run path before rendering it as a link. Fixture IDs are synthetic, so
+fixture evidence always uses an empty `url`.
+
+### Read-only evidence boundary
+
+Collection requests only the bounded GitHub Actions run-list and attempt
+metadata represented above. Pipe Pulse does not fetch workflow logs, artifacts,
+job output, or repository/workflow source contents, and it never reruns,
+cancels, dispatches, or otherwise mutates a workflow.
 
 ## Runtime configuration
 

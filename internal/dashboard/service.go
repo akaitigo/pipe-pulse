@@ -4,7 +4,10 @@ package dashboard
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,9 +110,9 @@ func (service *Service) Snapshot(ctx context.Context) Snapshot {
 		allRuns = append(allRuns, result.Runs...)
 		// Failed repositories remain visible as zero snapshots. This preserves
 		// configured-repository identity without polluting overall metrics.
-		snapshot.Repositories = append(snapshot.Repositories, repositorySnapshot(repository, result.Runs))
+		snapshot.Repositories = append(snapshot.Repositories, repositorySnapshot(repository, result.Runs, service.runURLOrigin))
 	}
-	snapshot.Overall = overallSnapshot(metrics.Calculate(allRuns))
+	snapshot.Overall = overallSnapshot(metrics.Analyze(allRuns))
 	rawCompletedAt := service.now()
 	completedAt := rawCompletedAt.UTC()
 	if completedAt.Before(startedAt) {
@@ -172,84 +175,115 @@ type RepositoryCollectionSnapshot struct {
 }
 
 type OverallSnapshot struct {
-	Score           int     `json:"score"`
-	TotalRuns       int     `json:"total_runs"`
-	SuccessRate     float64 `json:"success_rate"`
-	FlakyRecoveries int     `json:"flaky_recoveries"`
+	Score           int                    `json:"score"`
+	TotalRuns       int                    `json:"total_runs"`
+	SuccessRate     float64                `json:"success_rate"`
+	FlakyRecoveries int                    `json:"flaky_recoveries"`
+	ScoreBreakdown  ScoreBreakdownSnapshot `json:"score_breakdown"`
+}
+
+type ScoreBreakdownSnapshot struct {
+	SuccessPoints float64 `json:"success_points"`
+	FlakyPoints   float64 `json:"flaky_points"`
+	QueuePoints   float64 `json:"queue_points"`
+	NegativeRuns  int     `json:"negative_runs"`
+	EligibleRuns  int     `json:"eligible_runs"`
 }
 
 type RepositorySnapshot struct {
-	FullName           string        `json:"full_name"`
-	Score              int           `json:"score"`
-	TotalRuns          int           `json:"total_runs"`
-	SuccessfulRuns     int           `json:"successful_runs"`
-	FailedRuns         int           `json:"failed_runs"`
-	SuccessRate        float64       `json:"success_rate"`
-	P50DurationSeconds int64         `json:"p50_duration_seconds"`
-	P95DurationSeconds int64         `json:"p95_duration_seconds"`
-	P50QueueSeconds    int64         `json:"p50_queue_seconds"`
-	P95QueueSeconds    int64         `json:"p95_queue_seconds"`
-	FlakyRecoveries    int           `json:"flaky_recoveries"`
-	MTTRSeconds        *int64        `json:"mttr_seconds"`
-	Runs               []RunSnapshot `json:"runs"`
+	FullName                 string                 `json:"full_name"`
+	Score                    int                    `json:"score"`
+	ScoreBreakdown           ScoreBreakdownSnapshot `json:"score_breakdown"`
+	TotalRuns                int                    `json:"total_runs"`
+	SuccessfulRuns           int                    `json:"successful_runs"`
+	FailedRuns               int                    `json:"failed_runs"`
+	SuccessRate              float64                `json:"success_rate"`
+	P50DurationSeconds       int64                  `json:"p50_duration_seconds"`
+	P95DurationSeconds       int64                  `json:"p95_duration_seconds"`
+	P50QueueSeconds          int64                  `json:"p50_queue_seconds"`
+	P95QueueSeconds          int64                  `json:"p95_queue_seconds"`
+	FlakyRecoveries          int                    `json:"flaky_recoveries"`
+	MTTRSeconds              *int64                 `json:"mttr_seconds"`
+	LatestEligibleConclusion *string                `json:"latest_eligible_conclusion"`
+	LatestCompletedAt        *time.Time             `json:"latest_completed_at"`
+	OpenFailureEpisodes      int                    `json:"open_failure_episodes"`
+	Runs                     []RunSnapshot          `json:"runs"`
 }
 
 type RunSnapshot struct {
-	WorkflowName    string    `json:"workflow_name"`
-	Status          string    `json:"status"`
-	StartedAt       time.Time `json:"started_at"`
-	DurationSeconds int64     `json:"duration_seconds"`
-	URL             string    `json:"url"`
+	RunID           string     `json:"run_id"`
+	WorkflowID      string     `json:"workflow_id"`
+	Attempt         int        `json:"attempt"`
+	WorkflowName    string     `json:"workflow_name"`
+	Conclusion      string     `json:"conclusion"`
+	Status          string     `json:"status"`
+	Event           string     `json:"event"`
+	HeadBranch      string     `json:"head_branch"`
+	HeadSHA         string     `json:"head_sha"`
+	CreatedAt       *time.Time `json:"created_at"`
+	StartedAt       *time.Time `json:"started_at"`
+	CompletedAt     *time.Time `json:"completed_at"`
+	QueueSeconds    int64      `json:"queue_seconds"`
+	DurationSeconds int64      `json:"duration_seconds"`
+	IsFlakyRecovery bool       `json:"is_flaky_recovery"`
+	URL             string     `json:"url"`
 }
 
-func repositorySnapshot(repository string, runs []domain.WorkflowRun) RepositorySnapshot {
-	summary := metrics.Calculate(runs)
-	recent := make([]domain.WorkflowRun, 0, len(runs))
-	for _, run := range runs {
-		if run.Eligible() {
-			recent = append(recent, run)
-		}
+func repositorySnapshot(repository string, runs []domain.WorkflowRun, runURLOrigins ...string) RepositorySnapshot {
+	runURLOrigin := ""
+	if len(runURLOrigins) > 0 {
+		runURLOrigin = runURLOrigins[0]
 	}
-	slices.SortStableFunc(recent, func(left, right domain.WorkflowRun) int {
-		if order := right.CompletedAt.Compare(left.CompletedAt); order != 0 {
-			return order
-		}
-		if left.RunID < right.RunID {
-			return 1
-		}
-		if left.RunID > right.RunID {
-			return -1
-		}
-		return right.Attempt - left.Attempt
-	})
+	analysis := metrics.Analyze(runs)
+	summary := analysis.Summary
+	recent := analysis.EligibleAttempts
 	if len(recent) > maxRecentRuns {
 		recent = recent[:maxRecentRuns]
 	}
 	runSnapshots := make([]RunSnapshot, 0, len(recent))
 	for _, run := range recent {
 		runSnapshots = append(runSnapshots, RunSnapshot{
+			RunID:           strconv.FormatInt(run.RunID, 10),
+			WorkflowID:      strconv.FormatInt(run.WorkflowID, 10),
+			Attempt:         max(run.Attempt, 1),
 			WorkflowName:    run.WorkflowName,
+			Conclusion:      run.Conclusion,
 			Status:          run.Conclusion,
-			StartedAt:       run.StartedAt,
+			Event:           run.Event,
+			HeadBranch:      run.HeadBranch,
+			HeadSHA:         shortSHA(run.HeadSHA),
+			CreatedAt:       nullableUTCTime(run.CreatedAt),
+			StartedAt:       nullableUTCTime(run.StartedAt),
+			CompletedAt:     nullableUTCTime(run.CompletedAt),
+			QueueSeconds:    run.QueueSeconds(),
 			DurationSeconds: run.DurationSeconds(),
-			URL:             run.URL,
+			IsFlakyRecovery: analysis.IsFlakyRecovery(run),
+			URL:             safeRunURL(run, repository, runURLOrigin),
 		})
 	}
-	return RepositorySnapshot{
-		FullName:           repository,
-		Score:              summary.Score,
-		TotalRuns:          summary.TotalRuns,
-		SuccessfulRuns:     summary.SuccessfulRuns,
-		FailedRuns:         summary.FailedRuns,
-		SuccessRate:        summary.SuccessRate,
-		P50DurationSeconds: summary.P50DurationSeconds,
-		P95DurationSeconds: summary.P95DurationSeconds,
-		P50QueueSeconds:    summary.P50QueueSeconds,
-		P95QueueSeconds:    summary.P95QueueSeconds,
-		FlakyRecoveries:    summary.FlakyRecoveries,
-		MTTRSeconds:        summary.MTTRSeconds,
-		Runs:               runSnapshots,
+	snapshot := RepositorySnapshot{
+		FullName:            repository,
+		Score:               summary.Score,
+		ScoreBreakdown:      scoreBreakdownSnapshot(analysis.ScoreBreakdown),
+		TotalRuns:           summary.TotalRuns,
+		SuccessfulRuns:      summary.SuccessfulRuns,
+		FailedRuns:          summary.FailedRuns,
+		SuccessRate:         summary.SuccessRate,
+		P50DurationSeconds:  summary.P50DurationSeconds,
+		P95DurationSeconds:  summary.P95DurationSeconds,
+		P50QueueSeconds:     summary.P50QueueSeconds,
+		P95QueueSeconds:     summary.P95QueueSeconds,
+		FlakyRecoveries:     summary.FlakyRecoveries,
+		MTTRSeconds:         summary.MTTRSeconds,
+		OpenFailureEpisodes: analysis.OpenFailureEpisodes,
+		Runs:                runSnapshots,
 	}
+	if analysis.LatestEligible != nil {
+		conclusion := analysis.LatestEligible.Conclusion
+		snapshot.LatestEligibleConclusion = &conclusion
+		snapshot.LatestCompletedAt = nullableUTCTime(analysis.LatestEligible.CompletedAt)
+	}
+	return snapshot
 }
 
 func repositoryCoverage(repository string, result domain.CollectionResult, collectionErr error) RepositoryCollectionSnapshot {
@@ -308,12 +342,112 @@ func timePointer(value time.Time) *time.Time {
 	return &value
 }
 
-func overallSnapshot(summary metrics.Summary) OverallSnapshot {
+func nullableUTCTime(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	value = value.UTC()
+	return &value
+}
+
+func shortSHA(value string) string {
+	characters := []rune(value)
+	if len(characters) <= 7 {
+		return value
+	}
+	return string(characters[:7])
+}
+
+func safeRunURL(run domain.WorkflowRun, repository, runURLOrigin string) string {
+	if run.URL == "" || strings.TrimSpace(run.URL) != run.URL || strings.Contains(run.URL, "#") || run.RunID <= 0 {
+		return ""
+	}
+	origin, ok := parseHTTPSOrigin(runURLOrigin)
+	if !ok {
+		return ""
+	}
+	candidate, err := url.Parse(run.URL)
+	if err != nil || !sameHTTPSOrigin(origin, candidate) || candidate.User != nil || candidate.RawQuery != "" || candidate.ForceQuery || candidate.Fragment != "" || candidate.RawPath != "" {
+		return ""
+	}
+	repositoryParts := strings.Split(repository, "/")
+	pathParts := strings.Split(strings.TrimPrefix(candidate.Path, "/"), "/")
+	if len(repositoryParts) != 2 || repositoryParts[0] == "" || repositoryParts[1] == "" || len(pathParts) < 5 {
+		return ""
+	}
+	if !strings.EqualFold(pathParts[0], repositoryParts[0]) || !strings.EqualFold(pathParts[1], repositoryParts[1]) || pathParts[2] != "actions" || pathParts[3] != "runs" || pathParts[4] != strconv.FormatInt(run.RunID, 10) {
+		return ""
+	}
+	attempt := max(run.Attempt, 1)
+	switch len(pathParts) {
+	case 5:
+		if attempt > 1 {
+			return ""
+		}
+	case 7:
+		if pathParts[5] != "attempts" || pathParts[6] != strconv.Itoa(attempt) {
+			return ""
+		}
+	default:
+		return ""
+	}
+	return run.URL
+}
+
+func parseHTTPSOrigin(value string) (*url.URL, bool) {
+	if value == "" || strings.TrimSpace(value) != value || strings.Contains(value, "#") {
+		return nil, false
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return nil, false
+	}
+	if parsed.Hostname() == "" || effectivePort(parsed) == "" {
+		return nil, false
+	}
+	return parsed, true
+}
+
+func sameHTTPSOrigin(expected, candidate *url.URL) bool {
+	if expected == nil || candidate == nil || !strings.EqualFold(candidate.Scheme, "https") || candidate.Host == "" {
+		return false
+	}
+	return strings.EqualFold(expected.Hostname(), candidate.Hostname()) && effectivePort(expected) == effectivePort(candidate)
+}
+
+func effectivePort(value *url.URL) string {
+	port := value.Port()
+	if port == "" {
+		if strings.EqualFold(value.Scheme, "https") {
+			return "443"
+		}
+		return ""
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return ""
+	}
+	return strconv.Itoa(number)
+}
+
+func scoreBreakdownSnapshot(breakdown metrics.ScoreBreakdown) ScoreBreakdownSnapshot {
+	return ScoreBreakdownSnapshot{
+		SuccessPoints: breakdown.SuccessPoints,
+		FlakyPoints:   breakdown.FlakyPoints,
+		QueuePoints:   breakdown.QueuePoints,
+		NegativeRuns:  breakdown.NegativeRuns,
+		EligibleRuns:  breakdown.EligibleRuns,
+	}
+}
+
+func overallSnapshot(analysis metrics.Analysis) OverallSnapshot {
+	summary := analysis.Summary
 	return OverallSnapshot{
 		Score:           summary.Score,
 		TotalRuns:       summary.TotalRuns,
 		SuccessRate:     summary.SuccessRate,
 		FlakyRecoveries: summary.FlakyRecoveries,
+		ScoreBreakdown:  scoreBreakdownSnapshot(analysis.ScoreBreakdown),
 	}
 }
 
@@ -335,11 +469,30 @@ func cloneSnapshot(source Snapshot) Snapshot {
 	clone.Repositories = make([]RepositorySnapshot, len(source.Repositories))
 	for index, repository := range source.Repositories {
 		clone.Repositories[index] = repository
-		clone.Repositories[index].Runs = slices.Clone(repository.Runs)
+		clone.Repositories[index].Runs = make([]RunSnapshot, len(repository.Runs))
+		for runIndex, run := range repository.Runs {
+			clone.Repositories[index].Runs[runIndex] = run
+			clone.Repositories[index].Runs[runIndex].CreatedAt = cloneTimePointer(run.CreatedAt)
+			clone.Repositories[index].Runs[runIndex].StartedAt = cloneTimePointer(run.StartedAt)
+			clone.Repositories[index].Runs[runIndex].CompletedAt = cloneTimePointer(run.CompletedAt)
+		}
 		if repository.MTTRSeconds != nil {
 			mttr := *repository.MTTRSeconds
 			clone.Repositories[index].MTTRSeconds = &mttr
 		}
+		if repository.LatestEligibleConclusion != nil {
+			conclusion := *repository.LatestEligibleConclusion
+			clone.Repositories[index].LatestEligibleConclusion = &conclusion
+		}
+		clone.Repositories[index].LatestCompletedAt = cloneTimePointer(repository.LatestCompletedAt)
 	}
 	return clone
+}
+
+func cloneTimePointer(source *time.Time) *time.Time {
+	if source == nil {
+		return nil
+	}
+	clone := *source
+	return &clone
 }

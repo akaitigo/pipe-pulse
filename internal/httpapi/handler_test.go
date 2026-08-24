@@ -46,7 +46,7 @@ func TestDashboardContract(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if got.Source != "fixture" || got.RunURLOrigin != "https://github.com" || got.Overall.TotalRuns != 1 || len(got.Repositories) != 1 || got.Repositories[0].Runs[0].Status != "success" {
+	if got.Source != "fixture" || got.RunURLOrigin != "https://github.com" || got.Overall.TotalRuns != 1 || got.Overall.ScoreBreakdown.EligibleRuns != 1 || len(got.Repositories) != 1 || got.Repositories[0].Runs[0].Status != "success" || got.Repositories[0].Runs[0].Conclusion != got.Repositories[0].Runs[0].Status {
 		t.Fatalf("dashboard = %#v", got)
 	}
 	if got.Collection.ConfiguredRepositories != 1 || got.Collection.CompleteRepositories != 1 || got.Collection.PartialRepositories != 0 || got.Collection.FailedRepositories != 0 || got.Collection.MaxRunsPerRepository != 300 {
@@ -58,7 +58,7 @@ func TestDashboardContract(t *testing.T) {
 	if len(got.RepositoryCollection) != 1 || got.RepositoryCollection[0].Status != dashboard.CollectionStatusComplete || got.RepositoryCollection[0].ListedRuns != 1 || got.RepositoryCollection[0].EligibleRuns != 1 || got.RepositoryCollection[0].LatestCompletedAt == nil || got.RepositoryCollection[0].Warning != nil {
 		t.Fatalf("repository collection = %#v", got.RepositoryCollection)
 	}
-	if got.Repositories[0].MTTRSeconds != nil || got.Repositories == nil || got.RepositoryCollection == nil || got.Warnings == nil || len(got.Warnings) != 0 {
+	if got.Repositories[0].MTTRSeconds != nil || got.Repositories[0].LatestEligibleConclusion == nil || *got.Repositories[0].LatestEligibleConclusion != domain.ConclusionSuccess || got.Repositories[0].LatestCompletedAt == nil || got.Repositories[0].OpenFailureEpisodes != 0 || got.Repositories[0].ScoreBreakdown.EligibleRuns != 1 || got.Repositories == nil || got.RepositoryCollection == nil || got.Warnings == nil || len(got.Warnings) != 0 {
 		t.Fatalf("nullable/array contract = MTTR:%v repository_collection:%#v warnings:%#v", got.Repositories[0].MTTRSeconds, got.RepositoryCollection, got.Warnings)
 	}
 
@@ -73,6 +73,55 @@ func TestDashboardContract(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"warning":null`) || !strings.Contains(response.Body.String(), `"repository_collection":[`) {
 		t.Fatalf("JSON null/array shape = %s", response.Body.String())
+	}
+}
+
+func TestDashboardRunEvidenceJSONUsesStringIDsAndNullTimestamps(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	collector := singleRunCollector{run: domain.WorkflowRun{
+		Repository:   "owner/repo",
+		RunID:        9007199254740993,
+		Attempt:      1,
+		WorkflowID:   9007199254740995,
+		WorkflowName: "CI",
+		HeadSHA:      "abcdef123456",
+		HeadBranch:   "main",
+		Event:        "push",
+		Status:       domain.StatusCompleted,
+		Conclusion:   domain.ConclusionFailure,
+		URL:          "https://evil.example/owner/repo/actions/runs/9007199254740993",
+	}}
+	service := dashboard.NewService(collector, []string{"owner/repo"}, "fixture", "https://github.com", func() time.Time { return now })
+	response := httptest.NewRecorder()
+	NewHandler(service, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var raw struct {
+		Repositories []struct {
+			LatestCompletedAt json.RawMessage              `json:"latest_completed_at"`
+			Runs              []map[string]json.RawMessage `json:"runs"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw response: %v", err)
+	}
+	if len(raw.Repositories) != 1 || len(raw.Repositories[0].Runs) != 1 {
+		t.Fatalf("raw repositories = %#v", raw.Repositories)
+	}
+	run := raw.Repositories[0].Runs[0]
+	if string(run["run_id"]) != `"9007199254740993"` || string(run["workflow_id"]) != `"9007199254740995"` {
+		t.Fatalf("ID JSON = run:%s workflow:%s", run["run_id"], run["workflow_id"])
+	}
+	for _, field := range []string{"created_at", "started_at", "completed_at"} {
+		if string(run[field]) != "null" {
+			t.Errorf("%s = %s, want null", field, run[field])
+		}
+	}
+	if string(raw.Repositories[0].LatestCompletedAt) != "null" || string(run["status"]) != string(run["conclusion"]) || string(run["url"]) != `""` {
+		t.Fatalf("nullable/alias/safe URL JSON = latest:%s status:%s conclusion:%s url:%s", raw.Repositories[0].LatestCompletedAt, run["status"], run["conclusion"], run["url"])
 	}
 }
 
@@ -124,13 +173,15 @@ func testHandler() http.Handler {
 		Attempt:      1,
 		WorkflowID:   1,
 		WorkflowName: "CI",
-		HeadSHA:      "abc",
+		HeadSHA:      "abcdef123456",
+		HeadBranch:   "main",
+		Event:        "push",
 		Status:       domain.StatusCompleted,
 		Conclusion:   domain.ConclusionSuccess,
 		CreatedAt:    now.Add(-2 * time.Minute),
 		StartedAt:    now.Add(-time.Minute),
 		CompletedAt:  now,
-		URL:          "https://github.com/owner/repo/actions/runs/1",
+		URL:          "",
 	}}
 	service := dashboard.NewService(collector, []string{"owner/repo"}, "fixture", "https://github.com", func() time.Time { return now })
 	ui := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {

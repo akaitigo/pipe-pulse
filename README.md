@@ -39,6 +39,16 @@ round(
 It is `0` when there are no eligible runs. See [Metric definitions](docs/metrics.md)
 for grouping, ordering, missing-data, and percentile details.
 
+The API exposes the success, flaky, and queue point contributions beside each
+score, together with eligible/negative counts. Repository entries additionally
+report the latest eligible conclusion and number of still-open failure episodes,
+plus up to 20 newest eligible attempts as inspectable evidence. GitHub run and
+workflow IDs are JSON strings so browser clients do not lose integer precision;
+each evidence record carries its attempt, conclusion, trigger, branch,
+abbreviated commit, nullable timestamps, queue and duration values,
+flaky-recovery marker, and a run URL that both the server and browser validate
+before rendering a link.
+
 ## Architecture
 
 ```text
@@ -78,8 +88,10 @@ curl http://localhost:8080/api/v1/dashboard
 ```
 
 No GitHub credentials or network connection are required in demo mode.
-Fixture runs are deliberately synthetic, so their status markers are not
-outbound links to fabricated GitHub run IDs.
+Fixture runs are deliberately synthetic, so their run entries are not
+outbound links to fabricated GitHub run IDs. Their API evidence uses an empty
+`url`; the browser renders only links that pass the server-declared HTTPS
+GitHub origin and Actions-run path checks.
 
 Docker Compose is deliberately demo-only on this development computer:
 
@@ -160,12 +172,15 @@ workflow.
 
 ## Security and privacy
 
-Pipe Pulse is read-only: it does not rerun, cancel, dispatch, or modify
-workflows, and it does not request workflow logs, artifacts, or repository
-contents. The server receives the token; the embedded UI does not. Repository
-names, workflow names, timestamps, and run URLs can still be sensitive
-metadata, and the MVP has no end-user authentication. Keep it local or put an
-authenticated TLS reverse proxy in front of it before sharing it.
+Pipe Pulse is read-only: it does not rerun, cancel, dispatch, mutate, or
+otherwise modify workflows. Collection does not request workflow logs,
+artifacts, job output, or repository/workflow source contents. It reads only
+the bounded Actions run and attempt metadata needed for the documented
+evidence and metrics. The server receives the token; the embedded UI does not.
+Repository names, workflow names, commit identities, timestamps, and run URLs
+can still be sensitive metadata, and the MVP has no end-user authentication.
+Keep it local or put an authenticated TLS reverse proxy in front of it before
+sharing it.
 
 See [Security and privacy boundaries](docs/security-and-privacy.md) and
 [SECURITY.md](SECURITY.md) before using private-repository data.

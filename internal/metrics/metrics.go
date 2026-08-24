@@ -26,17 +26,43 @@ type Summary struct {
 	MTTRSeconds        *int64
 }
 
-// Calculate computes a summary independent of input ordering.
-func Calculate(runs []domain.WorkflowRun) Summary {
+// ScoreBreakdown exposes every input and weighted component of the score.
+type ScoreBreakdown struct {
+	SuccessPoints float64
+	FlakyPoints   float64
+	QueuePoints   float64
+	NegativeRuns  int
+	EligibleRuns  int
+}
+
+// Analysis is the single calculation result consumed by dashboard views.
+type Analysis struct {
+	Summary             Summary
+	ScoreBreakdown      ScoreBreakdown
+	OpenFailureEpisodes int
+	LatestEligible      *domain.WorkflowRun
+	EligibleAttempts    []domain.WorkflowRun
+	flakyAttempts       map[runAttemptKey]struct{}
+}
+
+type runAttemptKey struct {
+	repository string
+	runID      int64
+	attempt    int
+}
+
+// Analyze computes summary metrics and their run-level evidence independent of
+// input ordering.
+func Analyze(runs []domain.WorkflowRun) Analysis {
 	eligible := make([]domain.WorkflowRun, 0, len(runs))
 	for _, run := range runs {
 		if run.Eligible() {
 			eligible = append(eligible, run)
 		}
 	}
-
+	analysis := Analysis{flakyAttempts: make(map[runAttemptKey]struct{})}
 	if len(eligible) == 0 {
-		return Summary{}
+		return analysis
 	}
 
 	durations := make([]int64, 0, len(eligible))
@@ -54,11 +80,13 @@ func Calculate(runs []domain.WorkflowRun) Summary {
 	}
 
 	successRate := float64(successes) / float64(len(eligible))
-	flaky := flakyRecoveries(eligible)
+	flakyAttempts := flakyRecoveryAttempts(eligible)
 	p95Queue := percentile(queues, 0.95)
+	mttr, openEpisodes := analyzeFailureEpisodes(eligible)
+	breakdown := calculateScoreBreakdown(successRate, len(flakyAttempts), negatives, p95Queue, len(eligible))
 
-	return Summary{
-		Score:              reliabilityScore(successRate, flaky, negatives, p95Queue),
+	analysis.Summary = Summary{
+		Score:              scoreFromBreakdown(breakdown),
 		TotalRuns:          len(eligible),
 		SuccessfulRuns:     successes,
 		FailedRuns:         negatives,
@@ -67,28 +95,64 @@ func Calculate(runs []domain.WorkflowRun) Summary {
 		P95DurationSeconds: percentile(durations, 0.95),
 		P50QueueSeconds:    percentile(queues, 0.50),
 		P95QueueSeconds:    p95Queue,
-		FlakyRecoveries:    flaky,
-		MTTRSeconds:        meanTimeToRecovery(eligible),
+		FlakyRecoveries:    len(flakyAttempts),
+		MTTRSeconds:        mttr,
+	}
+	analysis.ScoreBreakdown = breakdown
+	analysis.OpenFailureEpisodes = openEpisodes
+	orderedEligible := slices.Clone(eligible)
+	slices.SortFunc(orderedEligible, compareNewest)
+	analysis.EligibleAttempts = orderedEligible
+	latest := orderedEligible[0]
+	analysis.LatestEligible = &latest
+	analysis.flakyAttempts = flakyAttempts
+	return analysis
+}
+
+// Calculate is retained for package compatibility and delegates all work to
+// Analyze so metric definitions cannot diverge.
+func Calculate(runs []domain.WorkflowRun) Summary {
+	return Analyze(runs).Summary
+}
+
+// IsFlakyRecovery reports whether run is the first successful attempt after a
+// negative attempt for its repository and GitHub run ID.
+func (analysis Analysis) IsFlakyRecovery(run domain.WorkflowRun) bool {
+	if !run.Eligible() || !run.Successful() || run.RunID == 0 {
+		return false
+	}
+	_, exists := analysis.flakyAttempts[runAttemptKey{repository: run.Repository, runID: run.RunID, attempt: normalizedAttempt(run.Attempt)}]
+	return exists
+}
+
+// calculateScoreBreakdown keeps the score explainable: success contributes 70
+// points, absence of flaky rerun recoveries contributes 20, and a p95 queue
+// below ten minutes contributes up to 10. A scope with no eligible evidence has
+// no implied reliability and therefore returns an all-zero breakdown.
+func calculateScoreBreakdown(successRate float64, flakyRecoveries, negativeRuns int, p95QueueSeconds int64, eligibleRuns int) ScoreBreakdown {
+	if eligibleRuns <= 0 {
+		return ScoreBreakdown{}
+	}
+	successRate = min(max(successRate, 0), 1)
+	flakyRatio := 0.0
+	if negativeRuns > 0 {
+		flakyRatio = min(max(float64(flakyRecoveries)/float64(negativeRuns), 0), 1)
+	}
+	queueRatio := min(max(float64(p95QueueSeconds)/600, 0), 1)
+	return ScoreBreakdown{
+		SuccessPoints: 70 * successRate,
+		FlakyPoints:   20 * (1 - flakyRatio),
+		QueuePoints:   10 * (1 - queueRatio),
+		NegativeRuns:  max(negativeRuns, 0),
+		EligibleRuns:  eligibleRuns,
 	}
 }
 
-// reliabilityScore intentionally uses a small, explainable model:
-//   - 70 points reward successful eligible runs.
-//   - 20 points reward failures that are not hidden by a successful re-run attempt.
-//   - 10 points reward a p95 queue below ten minutes, decreasing linearly to zero.
-//
-// A repository with no eligible runs has score zero. The rounded result is clamped
-// to 0..100 so future input changes cannot violate the API contract.
-func reliabilityScore(successRate float64, flakyRecoveries, negativeRuns int, p95QueueSeconds int64) int {
-	if successRate < 0 || successRate > 1 {
-		successRate = min(max(successRate, 0), 1)
+func scoreFromBreakdown(breakdown ScoreBreakdown) int {
+	if breakdown.EligibleRuns == 0 {
+		return 0
 	}
-	flakyRatio := 0.0
-	if negativeRuns > 0 {
-		flakyRatio = min(float64(flakyRecoveries)/float64(negativeRuns), 1)
-	}
-	queueRatio := min(max(float64(p95QueueSeconds)/600, 0), 1)
-	score := int(math.Round(70*successRate + 20*(1-flakyRatio) + 10*(1-queueRatio)))
+	score := int(math.Round(breakdown.SuccessPoints + breakdown.FlakyPoints + breakdown.QueuePoints))
 	return min(max(score, 0), 100)
 }
 
@@ -104,11 +168,9 @@ func percentile(values []int64, p float64) int64 {
 	return ordered[rank-1]
 }
 
-func flakyRecoveries(runs []domain.WorkflowRun) int {
+func flakyRecoveryAttempts(runs []domain.WorkflowRun) map[runAttemptKey]struct{} {
 	groups := make(map[string][]domain.WorkflowRun)
 	for _, run := range runs {
-		// A GitHub rerun preserves run_id. Separate workflow dispatches can share
-		// workflow and commit, so those fields alone are not evidence of a retry.
 		if run.RunID == 0 {
 			continue
 		}
@@ -116,42 +178,88 @@ func flakyRecoveries(runs []domain.WorkflowRun) int {
 		groups[key] = append(groups[key], run)
 	}
 
-	count := 0
+	recoveries := make(map[runAttemptKey]struct{})
 	for _, group := range groups {
 		sortAttempts(group)
 		sawNegative := false
 		for _, run := range group {
 			if run.Negative() {
 				sawNegative = true
+				continue
 			}
 			if sawNegative && run.Successful() {
-				count++
+				recoveries[runAttemptKey{repository: run.Repository, runID: run.RunID, attempt: normalizedAttempt(run.Attempt)}] = struct{}{}
 				break
 			}
 		}
 	}
-	return count
+	return recoveries
+}
+
+func normalizedAttempt(attempt int) int {
+	if attempt <= 0 {
+		return 1
+	}
+	return attempt
+}
+
+// compareNewest orders completed attempts newest first. Missing completion
+// timestamps sort after real timestamps, then stable evidence fields remove any
+// dependency on collector input order.
+func compareNewest(a, b domain.WorkflowRun) int {
+	if a.CompletedAt.IsZero() != b.CompletedAt.IsZero() {
+		if a.CompletedAt.IsZero() {
+			return 1
+		}
+		return -1
+	}
+	if c := b.CompletedAt.Compare(a.CompletedAt); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.RunID, a.RunID); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(normalizedAttempt(b.Attempt), normalizedAttempt(a.Attempt)); c != 0 {
+		return c
+	}
+	if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+		return c
+	}
+	if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.WorkflowID, a.WorkflowID); c != 0 {
+		return c
+	}
+	return -compareStableRunFields(a, b)
 }
 
 func sortAttempts(runs []domain.WorkflowRun) {
 	slices.SortFunc(runs, func(a, b domain.WorkflowRun) int {
-		if c := cmp.Compare(a.Attempt, b.Attempt); c != 0 {
+		if c := cmp.Compare(normalizedAttempt(a.Attempt), normalizedAttempt(b.Attempt)); c != 0 {
 			return c
 		}
 		if c := a.CompletedAt.Compare(b.CompletedAt); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.RunID, b.RunID)
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Conclusion, b.Conclusion); c != 0 {
+			return c
+		}
+		return compareStableRunFields(a, b)
 	})
 }
 
-func meanTimeToRecovery(runs []domain.WorkflowRun) *int64 {
+func analyzeFailureEpisodes(runs []domain.WorkflowRun) (*int64, int) {
 	groups := make(map[string][]domain.WorkflowRun)
 	for _, run := range runs {
 		groups[workflowKey(run)] = append(groups[workflowKey(run)], run)
 	}
 
 	recoveries := make([]int64, 0)
+	openEpisodes := 0
 	for _, group := range groups {
 		sortRuns(group)
 		var episodeStart domain.WorkflowRun
@@ -166,16 +274,19 @@ func meanTimeToRecovery(runs []domain.WorkflowRun) *int64 {
 				inFailureEpisode = false
 			}
 		}
+		if inFailureEpisode {
+			openEpisodes++
+		}
 	}
 	if len(recoveries) == 0 {
-		return nil
+		return nil, openEpisodes
 	}
 	var sum int64
 	for _, recovery := range recoveries {
 		sum += recovery
 	}
 	mean := int64(math.Round(float64(sum) / float64(len(recoveries))))
-	return &mean
+	return &mean, openEpisodes
 }
 
 func workflowKey(run domain.WorkflowRun) string {
@@ -183,8 +294,6 @@ func workflowKey(run domain.WorkflowRun) string {
 	if run.WorkflowID == 0 {
 		workflow = run.WorkflowName
 	}
-	// Recovery episodes are isolated by trigger and branch. A successful run on
-	// another pull request or branch must not recover this run's failure.
 	return run.Repository + "\x00" + workflow + "\x00" + run.Event + "\x00" + run.HeadBranch
 }
 
@@ -196,8 +305,38 @@ func sortRuns(runs []domain.WorkflowRun) {
 		if c := cmp.Compare(a.RunID, b.RunID); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Attempt, b.Attempt)
+		if c := cmp.Compare(normalizedAttempt(a.Attempt), normalizedAttempt(b.Attempt)); c != 0 {
+			return c
+		}
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Conclusion, b.Conclusion); c != 0 {
+			return c
+		}
+		return compareStableRunFields(a, b)
 	})
+}
+
+func compareStableRunFields(a, b domain.WorkflowRun) int {
+	comparisons := [][2]string{
+		{a.Repository, b.Repository},
+		{a.WorkflowName, b.WorkflowName},
+		{a.Event, b.Event},
+		{a.HeadBranch, b.HeadBranch},
+		{a.HeadSHA, b.HeadSHA},
+		{a.Status, b.Status},
+		{a.URL, b.URL},
+	}
+	if c := cmp.Compare(a.WorkflowID, b.WorkflowID); c != 0 {
+		return c
+	}
+	for _, values := range comparisons {
+		if c := cmp.Compare(values[0], values[1]); c != 0 {
+			return c
+		}
+	}
+	return 0
 }
 
 func elapsedCompletedSeconds(start, end domain.WorkflowRun) int64 {

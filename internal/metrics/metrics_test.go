@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -23,7 +24,8 @@ func TestCalculateDeterministicSummary(t *testing.T) {
 	runs[1].RunID = runs[3].RunID
 	runs[1].Attempt = 2
 
-	got := Calculate(runs)
+	analysis := Analyze(runs)
+	got := analysis.Summary
 	if got.TotalRuns != 5 || got.SuccessfulRuns != 2 || got.FailedRuns != 3 {
 		t.Fatalf("run counts = total:%d success:%d failed:%d, want 5/2/3", got.TotalRuns, got.SuccessfulRuns, got.FailedRuns)
 	}
@@ -45,33 +47,40 @@ func TestCalculateDeterministicSummary(t *testing.T) {
 	if got.Score != 51 {
 		t.Fatalf("Score = %d, want 51", got.Score)
 	}
+	breakdown := analysis.ScoreBreakdown
+	if breakdown.EligibleRuns != 5 || breakdown.NegativeRuns != 3 || math.Abs(breakdown.SuccessPoints-28) > 1e-12 || math.Abs(breakdown.FlakyPoints-(40.0/3.0)) > 1e-12 || math.Abs(breakdown.QueuePoints-(119.0/12.0)) > 1e-12 {
+		t.Fatalf("ScoreBreakdown = %#v", breakdown)
+	}
+	if analysis.OpenFailureEpisodes != 0 {
+		t.Fatalf("OpenFailureEpisodes = %d, want 0", analysis.OpenFailureEpisodes)
+	}
 
 	reversed := make([]domain.WorkflowRun, len(runs))
 	for index := range runs {
 		reversed[len(runs)-1-index] = runs[index]
 	}
-	if second := Calculate(reversed); second.Score != got.Score || second.FlakyRecoveries != got.FlakyRecoveries || *second.MTTRSeconds != *got.MTTRSeconds {
-		t.Fatalf("result changed with input order: %#v versus %#v", got, second)
+	if second := Analyze(reversed); !reflect.DeepEqual(second, analysis) {
+		t.Fatalf("result changed with input order: %#v versus %#v", analysis, second)
 	}
 }
 
 func TestCalculateNoEligibleRuns(t *testing.T) {
 	t.Parallel()
-	got := Calculate([]domain.WorkflowRun{{Conclusion: domain.ConclusionNeutral}, {Conclusion: domain.ConclusionSkipped}})
-	if got != (Summary{}) {
-		t.Fatalf("Calculate() = %#v, want zero summary", got)
+	got := Analyze([]domain.WorkflowRun{{Status: domain.StatusCompleted, Conclusion: domain.ConclusionNeutral}, {Status: domain.StatusCompleted, Conclusion: domain.ConclusionSkipped}})
+	if got.Summary != (Summary{}) || got.ScoreBreakdown != (ScoreBreakdown{}) || got.OpenFailureEpisodes != 0 || len(got.flakyAttempts) != 0 {
+		t.Fatalf("Analyze() = %#v, want zero analysis", got)
 	}
 }
 
 func TestCalculateUnrecoveredFailureHasNullMTTR(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 8, 24, 0, 0, 0, 0, time.UTC)
-	got := Calculate([]domain.WorkflowRun{
+	got := Analyze([]domain.WorkflowRun{
 		metricRun("owner/repo", 1, "broken", domain.ConclusionFailure, base, 20, 1),
 		metricRun("owner/repo", 2, "still-broken", domain.ConclusionFailure, base.Add(time.Minute), 20, 1),
 	})
-	if got.MTTRSeconds != nil {
-		t.Fatalf("MTTRSeconds = %v, want nil", *got.MTTRSeconds)
+	if got.Summary.MTTRSeconds != nil || got.OpenFailureEpisodes != 1 {
+		t.Fatalf("failure analysis = %#v, want nil MTTR and one open episode", got)
 	}
 }
 
@@ -104,8 +113,18 @@ func TestCalculateCountsFlakyGroupOnce(t *testing.T) {
 		runs[index].RunID = 1
 		runs[index].Attempt = index + 1
 	}
-	if got := Calculate(runs).FlakyRecoveries; got != 1 {
+	analysis := Analyze(runs)
+	if got := analysis.Summary.FlakyRecoveries; got != 1 {
 		t.Fatalf("FlakyRecoveries = %d, want 1", got)
+	}
+	if !analysis.IsFlakyRecovery(runs[1]) {
+		t.Fatal("first successful attempt after failure was not marked as recovery")
+	}
+	if analysis.IsFlakyRecovery(runs[3]) {
+		t.Fatal("second successful attempt was marked as another recovery")
+	}
+	if analysis.OpenFailureEpisodes != 0 {
+		t.Fatalf("OpenFailureEpisodes = %d, want 0 after the final success", analysis.OpenFailureEpisodes)
 	}
 }
 
@@ -146,25 +165,55 @@ func TestMTTRDoesNotCrossBranchOrEvent(t *testing.T) {
 	successOtherEvent.HeadBranch = "feature/a"
 	successOtherEvent.Event = "push"
 
-	got := Calculate([]domain.WorkflowRun{failure, successOtherBranch, successOtherEvent})
-	if got.MTTRSeconds != nil {
-		t.Fatalf("MTTRSeconds = %v, want nil across branch/event boundaries", *got.MTTRSeconds)
+	got := Analyze([]domain.WorkflowRun{failure, successOtherBranch, successOtherEvent})
+	if got.Summary.MTTRSeconds != nil || got.OpenFailureEpisodes != 1 {
+		t.Fatalf("failure analysis = %#v, want nil MTTR and one open episode across branch/event boundaries", got)
 	}
 }
 
-func TestReliabilityScoreQueuePenaltyAndClamp(t *testing.T) {
+func TestFailureEpisodeDoesNotCrossWorkflowBoundary(t *testing.T) {
 	t.Parallel()
-	if got := reliabilityScore(1, 0, 0, 0); got != 100 {
-		t.Fatalf("perfect score = %d, want 100", got)
+	base := time.Date(2026, 8, 24, 0, 0, 0, 0, time.UTC)
+	failure := metricRun("owner/repo", 1, "failure", domain.ConclusionFailure, base, 10, 1)
+	success := metricRun("owner/repo", 2, "success", domain.ConclusionSuccess, base.Add(time.Minute), 10, 1)
+	success.WorkflowID = 2
+	success.WorkflowName = "Other"
+	got := Analyze([]domain.WorkflowRun{success, failure})
+	if got.Summary.MTTRSeconds != nil || got.OpenFailureEpisodes != 1 {
+		t.Fatalf("failure analysis = %#v, want nil MTTR and one open episode across workflow boundary", got)
 	}
-	if got := reliabilityScore(1, 0, 0, 600); got != 90 {
-		t.Fatalf("ten-minute queue score = %d, want 90", got)
+}
+
+func TestAnalyzeScoreQueuePenalty(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 8, 24, 0, 0, 0, 0, time.UTC)
+	perfect := metricRun("owner/repo", 1, "perfect", domain.ConclusionSuccess, base, 1, 0)
+	if got := Analyze([]domain.WorkflowRun{perfect}); got.Summary.Score != 100 || got.ScoreBreakdown != (ScoreBreakdown{SuccessPoints: 70, FlakyPoints: 20, QueuePoints: 10, EligibleRuns: 1}) {
+		t.Fatalf("perfect analysis = %#v", got)
 	}
-	if got := reliabilityScore(2, 0, 0, -1); got != 100 {
-		t.Fatalf("clamped score = %d, want 100", got)
+	queued := metricRun("owner/repo", 2, "queued", domain.ConclusionSuccess, base, 1, 600)
+	if got := Analyze([]domain.WorkflowRun{queued}); got.Summary.Score != 90 || got.ScoreBreakdown.QueuePoints != 0 {
+		t.Fatalf("ten-minute queue analysis = %#v", got)
 	}
-	if got := reliabilityScore(-1, 100, 1, 10000); got != 0 {
-		t.Fatalf("lower clamped score = %d, want 0", got)
+}
+
+func TestAnalyzeOrdersEligibleAttemptsAndLatestDeterministically(t *testing.T) {
+	t.Parallel()
+	completed := time.Date(2026, 8, 24, 10, 0, 0, 0, time.UTC)
+	lowerID := metricRun("owner/repo", 10, "lower", domain.ConclusionSuccess, completed, 1, 1)
+	higherID := metricRun("owner/repo", 11, "higher", domain.ConclusionFailure, completed, 1, 1)
+	higherAttempt := metricRun("owner/repo", 11, "higher", domain.ConclusionSuccess, completed, 1, 1)
+	higherAttempt.Attempt = 2
+	missingCompletion := metricRun("owner/repo", 999, "missing", domain.ConclusionFailure, time.Time{}, 1, 1)
+	missingCompletion.CreatedAt = time.Time{}
+	missingCompletion.StartedAt = time.Time{}
+
+	got := Analyze([]domain.WorkflowRun{missingCompletion, lowerID, higherID, higherAttempt})
+	if got.LatestEligible == nil || got.LatestEligible.RunID != 11 || got.LatestEligible.Attempt != 2 {
+		t.Fatalf("LatestEligible = %#v", got.LatestEligible)
+	}
+	if len(got.EligibleAttempts) != 4 || got.EligibleAttempts[0].Attempt != 2 || got.EligibleAttempts[1].RunID != 11 || got.EligibleAttempts[2].RunID != 10 || got.EligibleAttempts[3].RunID != 999 || !got.EligibleAttempts[3].CompletedAt.IsZero() {
+		t.Fatalf("EligibleAttempts = %#v", got.EligibleAttempts)
 	}
 }
 
