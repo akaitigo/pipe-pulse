@@ -1,88 +1,66 @@
-# Security and privacy boundaries
+# セキュリティとプライバシーの境界
 
-Pipe Pulse handles a GitHub bearer token and potentially private repository
-metadata. Its MVP reduces risk through least privilege and a read-only product
-boundary, but it is not an authenticated multi-user service.
+Pipe PulseはGitHubのBearerトークンと、非公開リポジトリを含み得るメタデータを扱います。v1は最小権限と読み取り専用の製品境界によってリスクを減らしますが、認証済みの複数利用者向けサービスではありません。
 
-## Data accessed
+## 取得するデータ
 
-The explicitly selected `personal` profile reads only the GitHub Actions
-workflow-run metadata needed for the dashboard, including repository and
-workflow identity, conclusion, commit identity, timestamps, and the GitHub run
-URL. The default `demo` profile always uses local fixtures and makes no GitHub
-request. Neither profile needs:
+明示的に選んだ `personal`プロファイルは、ダッシュボードに必要なGitHub Actions workflow runのメタデータだけを読みます。対象には、リポジトリとworkflowの識別情報、`conclusion`、commitの識別情報、日時、GitHub run URLが含まれます。
 
-- Repository source code or file contents
-- Workflow logs or artifacts
-- Commit patches
-- GitHub secrets or environment values
-- Permission to rerun, cancel, dispatch, or edit workflows
+既定の `demo`プロファイルはローカルfixtureだけを使い、GitHubへリクエストを送りません。どちらのプロファイルにも次は不要です。
 
-Use a fine-grained token restricted to the smallest set of repositories, with
-`Metadata: Read` and `Actions: Read`. Do not supply write scopes.
+- リポジトリのソースコードやファイル内容
+- workflow logやartifact
+- commitの差分
+- GitHub Secretsやenvironmentの値
+- workflowの再実行、cancel、dispatch、編集権限
 
-## Secret boundary
+fine-grained tokenは必要最小限のリポジトリへ限定し、`Metadata: Read` と `Actions: Read` だけを付与してください。書込み権限を渡してはいけません。
 
-Exactly one of `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` is read by the server
-process in the personal profile. A token file must be a bounded, non-empty
-regular file with owner-only permissions. The resolved token is attached only
-to outbound requests to the configured GitHub API origin and must not appear in
-logs, errors, metrics, fixtures, responses, browser assets, persisted data, or
-screenshots. The browser communicates with Pipe Pulse's API and never receives
-the token.
+## 秘密情報の境界
 
-Environment variables are convenient for interactive use but expose the secret
-to more process and shell surfaces. Prefer a permission-restricted token file
-for unattended personal operation. Protect the process environment, local
-`.env` file, container configuration, shell history, token file, backup, and
-crash reports. Rotate the token immediately if exposure is suspected.
+`personal`では、サーバープロセスが `GITHUB_TOKEN` または `GITHUB_TOKEN_FILE` のどちらか1つだけを読みます。トークンファイルは容量に上限のある空でない通常ファイルとし、所有者だけにアクセス権を与えます。読み込んだトークンは、設定されたGitHub APIオリジンへの外向きリクエストだけに付けます。
 
-`PIPE_PULSE_GITHUB_API_URL` is trusted operator configuration. Pointing it to
-an untrusted server can disclose the token. It must not be controllable by a
-dashboard visitor. When a token is present, Pipe Pulse requires HTTPS except
-for an explicit localhost or loopback test endpoint.
+トークンを次の場所へ出してはいけません。
 
-`PIPE_PULSE_GITHUB_WEB_URL` is likewise operator-controlled and must be an
-HTTPS origin without credentials, query parameters, or a path. The server
-publishes the resolved origin as `run_url_origin`; the UI renders outbound
-workflow-run links only when their origin matches it exactly and their path is
-a valid Actions run or attempt path.
+- ログ、エラー、指標
+- fixture、APIレスポンス、ブラウザーの静的ファイル
+- 永続データ、スクリーンショット
+- Issue、PR本文、CI出力、クラッシュレポート
 
-## Metadata boundary
+ブラウザーはPipe Pulse APIと通信し、トークンを受け取りません。
 
-Even without source or logs, repository names, workflow names, commit
-identities, timestamps, reliability statistics, and run URLs can reveal
-confidential engineering activity. The dashboard API exposes this metadata to
-any client that can reach it.
+環境変数は対話利用には便利ですが、プロセスやシェルから見える範囲が広がります。無人の `personal`運用では、アクセス権を制限したトークンファイルを推奨します。プロセスの実行環境、ローカル `.env`、コンテナ設定、シェル履歴、トークンファイル、バックアップ、クラッシュレポートを保護してください。露出が疑われる場合は、直ちに既存トークンを失効し、新しいトークンを発行します。
 
-The application has no login, authorization policy, or tenant separation. Use
-the demo profile for public demonstrations. Native personal mode is restricted
-to loopback, and the demo-only Compose service publishes to host loopback. A
-network-visible or shared personal deployment is unsupported; it requires a
-separate authenticated-ingress threat model rather than an address override.
+`PIPE_PULSE_GITHUB_API_URL` は運用者が信頼して設定する値です。信頼できないサーバーへ向けるとトークンが漏えいします。ダッシュボード利用者が変更できる設定にしてはいけません。トークンがある場合、明示的なlocalhost / ループバックのテスト用エンドポイントを除いてHTTPSが必須です。
 
-## Threats considered in the MVP
+`PIPE_PULSE_GITHUB_WEB_URL` も運用者が管理します。認証情報、クエリ、パスを含まないHTTPSオリジンでなければなりません。サーバーは確定したオリジンを `run_url_origin` として公開し、UIはオリジンが完全一致し、パスが正しいActions run / attempt形式である場合だけ外部リンクを表示します。
 
-- Accidental token or authorization-header logging
-- Over-scoped GitHub credentials
-- Partial GitHub failures being mistaken for healthy zero values
-- Untrusted repository/workflow text rendered as executable HTML
-- Malformed timestamps or API values corrupting calculations
-- Container privilege and writable-filesystem escalation
+## メタデータの境界
 
-Repository and workflow values must be treated as untrusted text. The UI must
-use safe text rendering and allow outbound links only to expected GitHub run
-URLs. Partial collection failures remain visible as warnings.
+ソースコードやログを取得しなくても、リポジトリ名、workflow名、commitの識別情報、日時、信頼性統計、run URLから機密性のある開発活動が分かる場合があります。ダッシュボードAPIは、到達できるすべての利用端末へこのメタデータを返します。
 
-## Out of scope for the MVP
+Pipe Pulseにはログイン機能、認可ポリシー、利用者間の分離がありません。公開実演では `demo` を使います。通常の `personal`プロセスはループバックに制限し、現在のComposeサービスも `demo` だけをホストのループバックへ公開します。
 
-- Internet-facing deployment without an external authentication layer
-- Adversarial multi-tenancy
-- Long-term encrypted storage, retention, and deletion controls
-- GitHub webhook signature validation (the MVP does not receive webhooks)
-- Automated workflow mutation or remediation
-- Analysis of logs, artifacts, or repository contents
+ネットワークへ公開する `personal`運用や共有利用はサポート対象外です。単に待受けアドレスを変更するのではなく、認証済みの受信経路を含む別の脅威モデルが必要です。
 
-These are deployment or future-product boundaries, not claims that the risks
-do not exist. Reassess the threat model before adding a database, webhooks,
-GitHub App credentials, log ingestion, or hosted multi-user access.
+## v1で考慮する脅威
+
+- トークンまたは `Authorization` headerを誤ってログへ出すこと
+- GitHub認証情報へ過剰な権限を与えること
+- GitHubからの部分的な取得失敗を、正常な0件と誤認すること
+- 信頼できないリポジトリ名やworkflow名を、実行可能なHTMLとして描画すること
+- 不正な日時やAPI値によって計算が壊れること
+- コンテナ権限と書込み可能なファイルシステムによって権限が広がること
+
+リポジトリ値とworkflow値は信頼できない文字列として扱います。UIは安全な文字列描画を使い、想定したGitHub run URLだけをリンクにします。部分的な取得失敗は、警告として見える状態を保ちます。
+
+## v1の対象外
+
+- 外部認証なしでインターネットへ公開する運用
+- 互いに信頼しない複数利用者の分離
+- 長期保存データの暗号化、保持期間、削除制御
+- GitHub webhookの署名検証（v1はwebhookを受け取らない）
+- workflowの自動変更や自動修復
+- ログ、artifact、リポジトリ内容の分析
+
+これらは将来の運用または製品境界であり、リスクが存在しないという説明ではありません。データベース、webhook、GitHub Appの認証情報、ログ取込み、複数利用者向けホスティングを追加する前に、脅威モデルを見直してください。

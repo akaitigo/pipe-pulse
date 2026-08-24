@@ -1,187 +1,119 @@
-# Operating profiles
+# 運用プロファイル
 
-Pipe Pulse has two explicit operating profiles. The profile is a security and
-data-lifecycle boundary, not a shorthand for whether a token happens to be
-present. An omitted profile selects `demo`; configuration that contradicts the
-selected profile must fail before the HTTP server starts.
+Pipe Pulseには、明示的な2つの運用プロファイルがあります。プロファイルは、データ元、認証情報、接続範囲、データのライフサイクルをまとめて区切る境界です。トークンがあるかどうかだけで決まるものではありません。プロファイルを省略した場合は `demo` を選びます。選択したプロファイルと矛盾する設定は、HTTPサーバーを起動する前に拒否します。
 
-## Profile contract
+## プロファイル仕様
 
-| Profile | Intended use | Source and credentials | Ingress | Persistence and refresh | Current status |
+| プロファイル | 用途 | データ元と認証情報 | 接続範囲 | 保存と更新 | 現在の状態 |
 | --- | --- | --- | --- | --- | --- |
-| `demo` (default) | A safe local demonstration, including on this development PC | Deterministic bundled fixtures; no token and no GitHub request | Local dashboard only | No database, volume, or background refresh | Ready for offline demonstration |
-| `personal` | One operator on their own trusted PC | GitHub Actions metadata for explicitly named repositories; one read-only token source | Native processes bind to loopback; Compose publishes only to host loopback | SQLite-backed history and background refresh are required by the completed profile | Transitional in this change; not yet hands-off production-ready |
+| `demo`（既定） | この開発PCを含む、安全なローカル実演 | 決定的な組み込みfixture。トークンもGitHubへのリクエストも使わない | ローカルダッシュボードのみ | データベース、永続volume、バックグラウンド更新なし | オフラインデモに利用可能 |
+| `personal` | 信頼できる自分のPCで、1人の運用者が使う | 明示したリポジトリのGitHub Actionsメタデータと、1つの読み取り専用トークン | 通常のプロセスはループバックだけで待ち受ける | 完成時はSQLite履歴とバックグラウンド更新が必須 | 移行中。まだ常時自動運用向けではない |
 
-The browser always talks to the local Pipe Pulse server. It never receives a
-GitHub token and never calls the GitHub API directly.
+ブラウザーは常にローカルのPipe Pulseサーバーと通信します。GitHubトークンを受け取らず、GitHub APIを直接呼びません。
 
-### Demo
+## `demo`プロファイル
 
-`demo` is deliberately boring and reproducible:
+`demo`は意図的に単純で、再現可能です。
 
-- It is the default when no profile is selected.
-- It always constructs the fixture collector. Collector selection must not
-  change merely because a token exists in the parent shell.
-- Token environment variables and token-file configuration are incompatible
-  with this profile. A mismatch fails closed instead of silently contacting
-  GitHub or silently discarding a credential.
-- It performs no outbound GitHub, DNS, webhook, or other external collection
-  traffic. Local HTTP traffic between the browser and the embedded dashboard is
-  not external collection traffic.
-- It does not open a database or mount a persistent data volume. Process state
-  is disposable.
-- Fixture run identifiers are synthetic and fixture run URLs remain empty; the
-  UI must not present them as links to real GitHub runs.
+- プロファイルを指定しなければ `demo` になります。
+- 常にfixture collectorを作ります。親シェルにトークンが存在するだけでcollectorを切り替えません。
+- トークン環境変数やトークンファイルなど、`personal`専用設定とは同時に使えません。矛盾した場合は、GitHubへ黙って接続したり認証情報を黙って無視したりせず、起動を拒否します。
+- 外部GitHub、DNS、webhookなどへ収集通信を送りません。ブラウザーと組み込みダッシュボードの間のローカルHTTP通信は、外部収集には当たりません。
+- データベースを開かず、永続ボリュームをマウントしません。プロセスの状態は破棄できます。
+- fixtureのrun IDは合成値で、run URLは空です。UIは実在するGitHub runへのリンクとして表示しません。
 
-Changing GitHub API endpoint settings must never turn `demo` into a networked
-mode. Tests for the profile should use an endpoint that records requests and
-assert that it receives none.
+GitHub APIの接続先設定を変えても、`demo` をネットワーク接続モードへ変更してはいけません。プロファイルのテストでは、リクエストを記録するエンドポイントを使い、リクエストが0件であることを確認します。
 
-### Personal
+## `personal`プロファイル
 
-`personal` is for a single operator on a trusted personal computer. It is not a
-shared-hosting or multi-user mode.
+`personal`は、信頼できる個人PCで1人の運用者が使うプロファイルです。共有ホスティングや複数利用者向けのモードではありません。
 
-- The profile must be selected explicitly.
-- The repository list is mandatory and contains explicit `owner/repository`
-  values. Demo repository defaults must not fill an empty personal list.
-- The token is supplied by exactly one of `GITHUB_TOKEN` or
-  `GITHUB_TOKEN_FILE`. Supplying both is an error even if their contents match.
-- The token should be a fine-grained PAT restricted to the configured
-  repositories with `Metadata: Read` and `Actions: Read`; write permissions are
-  neither required nor used.
-- A token file must be a bounded, non-empty regular file with no group or other
-  permissions. Mount it read-only when using a container. Its contents, and the
-  resulting `Authorization` header, must never appear in logs, errors, API
-  responses, browser assets, screenshots, or persisted data.
-- A native process must use an explicit loopback listen address. An
-  unauthenticated dashboard containing private engineering metadata must not be
-  exposed on a LAN interface.
+- プロファイルを明示的に選びます。
+- リポジトリ一覧は必須で、`owner/repository` 形式で列挙します。空の一覧へ `demo` の既定リポジトリを補いません。
+- トークンは `GITHUB_TOKEN` または `GITHUB_TOKEN_FILE` のどちらか1つだけで渡します。内容が同じでも、両方の指定はエラーです。
+- fine-grained PATは設定したリポジトリだけに制限し、`Metadata: Read` と `Actions: Read` だけを付与します。書込み権限は不要で、使用しません。
+- トークンファイルは容量に上限のある空でない通常ファイルとし、`group` や `other` へアクセス権を与えません。将来コンテナで使う場合は読み取り専用でマウントします。内容と生成される `Authorization` headerを、ログ、エラー、APIレスポンス、ブラウザーの静的ファイル、スクリーンショット、永続データへ出しません。
+- 通常のプロセスはループバックの待受けアドレスを明示します。非公開の開発メタデータを含む、認証なしのダッシュボードをLANへ公開しません。
 
-Environment-token support is convenient but exposes the secret to more process
-and container inspection surfaces. A permission-restricted token file is the
-preferred unattended-operation input. Neither input changes the product's
-read-only GitHub boundary.
+環境変数のトークンは対話的な利用には便利ですが、プロセスやコンテナの調査から見える範囲が広がります。無人運用では、アクセス権を制限したトークンファイルを推奨します。どちらを選んでも、GitHubを読み取り専用にする製品境界は変わりません。
 
-## Current delivery state
+## 現在の実装状態
 
-The `personal` profile introduced by this change is a transitional contract.
-GitHub collection remains synchronous and request-driven, apart from the short
-process-local snapshot cache. There is no durable history, restart recovery,
-last-known-good store, scheduled refresh, or readiness decision based on
-snapshot age. A process restart loses its cached snapshot.
+現在の `personal`は移行中です。GitHubからの収集は、HTTPリクエストを契機に同期実行します。7日、30日、90日の観測期間を選択でき、省略時は90日です。期間ごとに独立した短時間のプロセス内キャッシュを使うため、異なる観測期間の結果は混在しません。
 
-Consequently, this change must not be described as completed hands-off personal
-operation. That requires both:
+一方で、永続履歴、再起動後の復旧、last-known-goodの保存、定期更新、スナップショットの古さに基づくreadiness判定はまだありません。プロセスを再起動すると、キャッシュ済みのスナップショットは失われます。
 
-1. The SQLite store, transactional migrations, dedicated writable volume, and
-   restart recovery tracked by [Issue #7](https://github.com/akaitigo/pipe-pulse/issues/7).
-2. The refresh coordinator, interval and jitter scheduling, last-known-good
-   behavior, staleness policy, and readiness semantics tracked by
-   [Issue #9](https://github.com/akaitigo/pipe-pulse/issues/9).
+将来の実装に先立って、次の環境変数を受け付けています。現在行うのは起動時の値検証だけです。
 
-Refresh interval, jitter, maximum staleness, database path, and retention values
-defined during this stage reserve and validate that future contract. Until the
-corresponding implementation issues land, those values do not imply that a
-database is opened, a refresh goroutine is running, or retention is being
-enforced.
+| 環境変数 | 予定する用途 | 現在の動作 |
+| --- | --- | --- |
+| `PIPE_PULSE_DB_PATH` | SQLiteデータベースの保存先 | 必須値として検証するが、ファイルを開かない |
+| `PIPE_PULSE_REFRESH_INTERVAL` | 定期更新の間隔 | 範囲だけを検証し、更新処理を開始しない |
+| `PIPE_PULSE_REFRESH_JITTER` | 更新時刻を分散する幅 | 範囲だけを検証し、更新時刻へ適用しない |
+| `PIPE_PULSE_STALE_AFTER` | last-known-goodを古いと判定する上限 | 他の設定との関係だけを検証し、readiness判定へ使わない |
+| `PIPE_PULSE_RETENTION_DAYS` | 正規化した履歴の保持日数 | 範囲だけを検証し、削除処理を行わない |
 
-### Planned Store and RefreshCoordinator boundary
+したがって、現在の実装を常時自動運用が完成したものとして説明してはいけません。完成には少なくとも次が必要です。
 
-The completed personal runtime will separate four responsibilities:
+1. SQLite store、transactional migration、専用の書込み可能ボリューム、再起動後の復旧を実装する[Issue #7](https://github.com/akaitigo/pipe-pulse/issues/7)
+2. refresh coordinator、intervalとjitter、last-known-good、staleness policy、readinessの意味を実装する[Issue #9](https://github.com/akaitigo/pipe-pulse/issues/9)
+
+現在は `personal` のコンテナモードも起動時に拒否します。SQLite storeとバックグラウンド更新を備えたComposeサービスが完成するまでは、`personal`は通常のプロセスでだけ実行してください。
+
+## 予定するStoreとRefreshCoordinatorの境界
+
+完成した `personal` の実行環境は、4つの責務を分けます。
 
 ```text
 GitHub collector -> RefreshCoordinator -> Store -> snapshot reader -> HTTP API
                          |                  |
-                         |                  `- normalized evidence and snapshots
-                         `- schedule, jitter, singleflight, and shutdown
+                         |                  `- 正規化した根拠とsnapshot
+                         `- schedule、jitter、singleflight、shutdown
 ```
 
-- `Collector` reads bounded, read-only upstream evidence. It does not decide
-  scheduling or persistence.
-- `RefreshCoordinator` owns when collection starts, ensures only one refresh is
-  active, applies interval and jitter, and stops cleanly. It does not serve
-  browser requests.
-- `Store` commits normalized evidence, collection results, and snapshots
-  transactionally. It never stores the GitHub token, authorization headers, raw
-  API payloads, workflow logs, artifacts, or repository source.
-- The HTTP path reads an immutable current or last-known-good snapshot. Browser
-  traffic must not initiate GitHub collection once the coordinator is in use.
+- `Collector` は上限付きの読み取り専用データを上流から取得します。実行時刻や保存方法は決めません。
+- `RefreshCoordinator` は収集開始時刻を管理し、同時refreshを1つに制限し、intervalとjitterを適用して停止処理を行います。HTTPリクエストから分離して動作します。
+- `Store` は正規化した根拠、収集結果、スナップショットをtransaction内でまとめてcommitします。GitHubトークン、`Authorization` header、未加工のAPIレスポンス、workflow log、artifact、リポジトリのソースコードは保存しません。
+- HTTP APIは、変更しない最新スナップショット、またはlast-known-goodスナップショットを読みます。coordinator導入後は、ブラウザーからのアクセスを契機にGitHub収集を開始しません。
 
-These are planned boundaries, not claims that `Store` or `RefreshCoordinator`
-exists in the transitional implementation.
+ここに示したのは予定する境界です。移行中の実装に `Store` や `RefreshCoordinator` が存在するという説明ではありません。
 
-## Docker Compose boundary
+## Docker Composeの境界
 
-Loopback has different meanings across the host and a container network:
+ループバックの意味は、ホストとコンテナネットワークで異なります。
 
-- A native personal process binds directly to a loopback address such as
-  `127.0.0.1:8080` or `[::1]:8080`.
-- A container may need to listen on its container interface so Docker can
-  forward the port. Compose must publish that port on host loopback only, for
-  example `127.0.0.1:8080:8080`. A container-internal `:8080` is not permission
-  to publish `0.0.0.0:8080` on the host.
-- Host-loopback publication is an ingress boundary, not authentication and not
-  proof of container-network isolation. Do not attach untrusted containers to
-  the same network.
-- `demo` has no token mount and no persistent volume. The future completed
-  `personal` service mounts the token file read-only and gives only the SQLite
-  data location a dedicated writable volume while retaining a read-only root
-  filesystem.
+- 通常の `personal`プロセスは、`127.0.0.1:8080` や `[::1]:8080` のループバックへ直接bindします。
+- コンテナはDockerのport forwardingを受けるため、コンテナ側のinterfaceで待ち受ける必要があります。Composeは `127.0.0.1:8080:8080` のように、ホストのループバックだけへpublishします。コンテナ内部の `:8080` は、ホストの `0.0.0.0:8080` へ公開する許可ではありません。
+- ホストのループバックだけへ公開する設定は、外部からの受信範囲を狭めます。ただし、利用者認証やコンテナネットワークの分離を証明するものではありません。信頼できないコンテナを同じネットワークへ接続しないでください。
+- 現在の `demo`はトークンのマウントも永続ボリュームも持ちません。将来完成する `personal`サービスでは、トークンファイルを読み取り専用でマウントし、SQLiteの保存先だけに専用の書込み可能ボリュームを与え、rootファイルシステムは読み取り専用に保ちます。
 
-The personal Compose deployment is not complete until the store and coordinator
-issues above are implemented and tested. The current host-loopback mapping does
-not create persistence or background operation by itself.
+現在のComposeサービスは `demo` 専用です。storeとcoordinatorが実装・テストされるまで、`personal`用のCompose運用は完成していません。ホストのループバックへ公開する設定だけでは、永続化もバックグラウンド更新も行われません。
 
-## Snapshot time vocabulary
+## スナップショット時刻の用語
 
-All snapshot times are UTC instants. They describe different events and must not
-be substituted for one another:
+すべてのスナップショット時刻はUTCの時点です。それぞれ別の出来事を表し、置き換えてはいけません。
 
-- **Collection started**: when one collection cycle begins, before the first
-  repository request.
-- **Collection completed**: when the final repository result for that cycle has
-  been accepted, including a documented partial or failed result. It measures
-  the end of work, not whether the result was successful.
-- **Observation from / observation to**: the logical evidence window evaluated
-  by the cycle. The intended interval is half-open, `[from, to)`, and is distinct
-  from the wall-clock duration of collection.
-- **Generated**: when a particular immutable snapshot value is materialized.
-  The synchronous coverage implementation samples `generated_at` when assembly
-  finishes, so it equals that snapshot's collection completion time. It is an
-  identity timestamp, not proof that every repository succeeded and not a
-  substitute for repository-level last success.
-- **Persisted**: when the transaction containing that snapshot commits. It is
-  absent until a store exists and must never be invented for an in-memory
-  snapshot.
-- **Last success**: the completion time of the newest collection that satisfied
-  the documented success rule for its scope. A failed refresh does not advance
-  it. For a partial cycle, repository-level success may advance independently
-  while an all-repositories success time does not.
+- **収集開始（`collection.started_at`）:** 最初のリポジトリへリクエストする前に、1回の収集を始めた時刻
+- **収集完了（`collection.completed_at`）:** 最後のリポジトリの結果を受理した時刻。明示的な部分失敗・失敗結果も含む。作業終了を表すが、成功を意味しない
+- **観測開始 / 終了（`observation_from` / `observation_to`）:** 収集が評価した論理的な観測区間。半開区間 `[from, to)` であり、収集に要した実時間とは別。幅は7日、30日、90日のいずれか
+- **生成（`generated_at`）:** 変更しないスナップショットを作った時刻。現在の同期収集では組立て完了時に記録するため、収集完了時刻と等しい。全リポジトリの成功や最新データを保証する時刻ではない
+- **永続化:** スナップショットを含むtransactionをcommitした時刻。storeが存在するまではAPI fieldを設けず、プロセス内スナップショットに架空の値を付けない
+- **最終成功:** 定義済みの成功条件を満たした最新収集の完了時刻。失敗したrefreshでは進めない。部分成功では、リポジトリ単位の時刻だけが進み、全体の成功時刻は進まない場合がある
 
-The API must expose absent or unknown times as absent values, not as zero time or
-the current request time. In particular, `generated_at` must not be relabeled as
-`last_success_at`, and serving an old snapshot must not make it appear newly
-collected.
+APIは不明または存在しない時刻を欠損値として返し、zero timeや現在のリクエスト時刻で埋めません。特に、`generated_at` を `last_success_at` と呼び替えず、古いスナップショットを配信しただけで新しく取得したように見せません。
 
-## Why there is no GitHub App or webhook
+日本語UIではUTCの時点を `ja-JP` / `Asia/Tokyo` に変換し、`JST`を明記します。内部値と表示値の境界は[日本語表記と日時](japanese-writing-guide.md#日時とtimezone)に従います。
 
-The present use case is one operator, an explicit repository allowlist, and
-read-only polling. A fine-grained PAT has a smaller implementation and hosting
-surface than an installation flow and webhook receiver. Webhooks would also add
-public ingress, signature verification, replay protection, delivery deduplication,
-ordering, and reconciliation requirements; they would not remove the need for
-periodic reconciliation.
+## GitHub Appとwebhookを使わない理由
 
-Reconsider a GitHub App and webhooks when one or more of these conditions becomes
-real:
+現在想定するのは、1人の運用者が、明示したリポジトリだけを読み取り専用でpollingする使い方です。fine-grained PATなら、installation flowやwebhook receiverより実装と運用の対象を小さくできます。webhookを追加すると、公開された受信口、署名検証、replay protection、重複排除、順序制御、定期的な整合確認が必要です。また、定期的な整合確認そのものは不要になりません。
 
-- multiple operators, tenants, or shared hosting;
-- organization-wide or dynamically changing repository enrollment;
-- installation-scoped credentials and centralized rotation are needed;
-- freshness objectives cannot be met by rate-aware polling;
-- near-real-time event processing is worth the public webhook and operational
-  security surface.
+次のいずれかが現実の要件になったとき、GitHub Appとwebhookを再検討します。
 
-Any such change requires a new threat model. It must not broaden this profile's
-read-only workflow boundary implicitly.
+- 複数の運用者、tenant、共有ホスティング
+- organization全体、または動的に変わるリポジトリ登録
+- installation単位の認証情報と中央での更新
+- rate-aware pollingではデータ鮮度の目標を満たせない
+- near-real-timeのevent処理に、公開webhookと追加のセキュリティ運用を上回る価値がある
+
+変更時は新しい脅威モデルが必要です。このプロファイルの読み取り専用workflow境界を暗黙に広げてはいけません。
